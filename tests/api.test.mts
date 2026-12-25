@@ -364,6 +364,12 @@ test("project creation and access guards", { timeout: 90_000 }, async (t) => {
     const create = await anonymous.request("/api/projects", { method: "POST", body: { idea: projectIdea } });
     assert.equal(create.status, 401);
     assert.equal(create.body.error, "Not signed in.");
+    const urlPrompt = await anonymous.request("/api/url-to-prompt", {
+      method: "POST",
+      body: { url: "https://example.com/article" },
+    });
+    assert.equal(urlPrompt.status, 401);
+    assert.equal(urlPrompt.body.error, "Not signed in.");
   });
 
   const ownerSession = new Session();
@@ -446,6 +452,22 @@ test("project creation and access guards", { timeout: 90_000 }, async (t) => {
       body: null,
     });
     assert.equal(badGenerate.status, 400);
+  });
+
+  await t.test("url to prompt refuses private addresses", async () => {
+    for (const url of [
+      "http://127.0.0.1:3000/login",
+      "http://localhost/",
+      "http://10.0.0.5/",
+      "http://169.254.169.254/latest/meta-data/",
+    ]) {
+      const res = await ownerSession.request("/api/url-to-prompt", { method: "POST", body: { url } });
+      assert.equal(res.status, 400, JSON.stringify(res.body));
+      assert.equal(res.body.error, "This link points to a private address.");
+    }
+    const missing = await ownerSession.request("/api/url-to-prompt", { method: "POST", body: { url: "  " } });
+    assert.equal(missing.status, 400);
+    assert.equal(missing.body.error, "Enter a web link.");
   });
 
   await t.test("another signed-in user cannot read or change the project", async () => {
