@@ -134,6 +134,11 @@ export function isValidBlueprint(value: unknown): value is Blueprint {
   ) {
     return false;
   }
+  if (value.continuity !== undefined) {
+    const c = value.continuity;
+    if (!isRecord(c) || typeof c.style !== "string" || !Array.isArray(c.locations)) return false;
+    if (!c.locations.every((loc: unknown) => isStringRecord(loc, ["id", "name", "description"]))) return false;
+  }
   if (!Array.isArray(value.scenes) || value.scenes.length === 0) return false;
   return value.scenes.every((s) => {
     if (
@@ -152,6 +157,7 @@ export function isValidBlueprint(value: unknown): value is Blueprint {
       return false;
     }
     if (typeof s.durationSec !== "number" || !Number.isFinite(s.durationSec) || s.durationSec < 1) return false;
+    if (s.characterIds !== undefined && (!Array.isArray(s.characterIds) || !s.characterIds.every((id: unknown) => typeof id === "string"))) return false;
     if (!Array.isArray(s.dialogue) || !s.dialogue.every((d: unknown) => isStringRecord(d, ["speaker", "line"]))) return false;
     return isStringRecord(s.videoDirection, DIRECTION_FIELDS);
   });

@@ -1,5 +1,14 @@
-import type { Blueprint, Character, DialogueLine, ProjectSettings, Scene, VideoDirection } from "./types";
+import type { Blueprint, Character, ContinuityLocation, DialogueLine, ProjectSettings, Scene, VideoDirection } from "./types";
 import { buildImagePrompt, buildVideoPrompt, emptyDirection } from "./prompting.ts";
+import {
+  applyContinuityToPrompts,
+  inferCharacterIds,
+  normalizeContinuity,
+  styleLockFor,
+  withContinuityImagePrompt,
+  withContinuityVideoPrompt,
+  type ContinuitySource,
+} from "./continuity.ts";
 import { cap, titleCase, uid } from "./format.ts";
 import { contentType, formatOption } from "./options.ts";
 
@@ -16,6 +25,7 @@ interface GenreProfile {
   allyWardrobe: string;
   entityLook: string;
   entityWardrobe: string;
+  placeLook: string;
 }
 
 const GENRES: Record<string, GenreProfile> = {
@@ -32,6 +42,7 @@ const GENRES: Record<string, GenreProfile> = {
     allyWardrobe: "matte navy utility suit with reinforced shoulders and a tool harness",
     entityLook: "a tall figure of pale blue light with a smooth, featureless face",
     entityWardrobe: "flowing robes of woven light and drifting particles",
+    placeLook: "derelict station corridors, drifting dust, cold practical lights, and a pale blue glow",
   },
   fantasy: {
     protagonist: "Aria Vale",
@@ -46,6 +57,7 @@ const GENRES: Record<string, GenreProfile> = {
     allyWardrobe: "iron-plated vest over a wool tunic, a hammer across his back",
     entityLook: "a towering shape of mist and gold light with two bright eyes",
     entityWardrobe: "a crown of floating runes and a cloak of drifting smoke",
+    placeLook: "weathered stone arches, mossy steps, hanging banners, and warm torchlight",
   },
   thriller: {
     protagonist: "Detective Lena Cross",
@@ -60,6 +72,7 @@ const GENRES: Record<string, GenreProfile> = {
     allyWardrobe: "navy police jacket with a badge clipped to the chest",
     entityLook: "a hooded figure with a half-lit face and gloved hands",
     entityWardrobe: "a dark hooded raincoat and a plain grey scarf",
+    placeLook: "wet asphalt, neon signs, glowing shop windows, and steady rain",
   },
   romance: {
     protagonist: "Elise Harper",
@@ -74,6 +87,7 @@ const GENRES: Record<string, GenreProfile> = {
     allyWardrobe: "rolled-up white shirt and worn canvas apron",
     entityLook: "40s, tidy suit, patient eyes, a practiced smile",
     entityWardrobe: "tailored grey blazer over a plain white shirt",
+    placeLook: "a narrow coastal street, pastel storefronts, and warm sunset light over the water",
   },
   documentary: {
     protagonist: "The Narrator",
@@ -88,6 +102,7 @@ const GENRES: Record<string, GenreProfile> = {
     allyWardrobe: "simple field jacket and a press badge on a lanyard",
     entityLook: "60s, weathered face, steady hands, careful eyes",
     entityWardrobe: "plain work shirt and a faded cap",
+    placeLook: "real locations with natural textures, honest details, and available light",
   },
   general: {
     protagonist: "Alex Mercer",
@@ -102,6 +117,7 @@ const GENRES: Record<string, GenreProfile> = {
     allyWardrobe: "grey hoodie and a canvas messenger bag",
     entityLook: "40s, sharp features, watchful eyes, a still posture",
     entityWardrobe: "long dark coat and a plain scarf",
+    placeLook: "quiet city streets at dusk, soft window light, and long shadows",
   },
 };
 
@@ -450,7 +466,12 @@ export function localBlueprint(settings: ProjectSettings): Blueprint {
     });
   }
 
-  return {
+  const location: ContinuityLocation = {
+    id: uid("loc"),
+    name: genre.place,
+    description: genre.placeLook,
+  };
+  const blueprint: Blueprint = {
     title,
     logline: `A ${settings.style.toLowerCase()} ${ct.label.toLowerCase()} about ${subject}.`,
     concept: `This ${ct.label.toLowerCase()} explores ${subject}. It opens with a strong visual hook, builds through clear story beats, and closes on a memorable final image. The tone is ${settings.mood.toLowerCase()} and the look is ${settings.style.toLowerCase()}.`,
@@ -459,7 +480,13 @@ export function localBlueprint(settings: ProjectSettings): Blueprint {
     characters,
     scenes,
     generatedBy: "local",
+    continuity: { style: styleLockFor(settings), locations: [location] },
   };
+  for (const scene of blueprint.scenes) {
+    scene.characterIds = inferCharacterIds(scene, blueprint.characters);
+  }
+  applyContinuityToPrompts(blueprint, settings);
+  return blueprint;
 }
 
 function genresWithEntity(contentTypeValue: string): boolean {
@@ -499,6 +526,7 @@ export function normalizeBlueprint(
     plot?: unknown;
     characters?: unknown;
     scenes?: unknown;
+    continuity?: unknown;
   };
 
   const rawScenes: Partial<Scene>[] = Array.isArray(rawObj.scenes) ? (rawObj.scenes as Partial<Scene>[]) : [];
@@ -602,7 +630,22 @@ export function normalizeBlueprint(
     seen.add(sc.id);
   }
 
-  return {
+  const continuity = normalizeContinuity(rawObj.continuity, settings);
+  for (let i = 0; i < scenes.length; i++) {
+    const scene = scenes[i];
+    const rawScene = rawScenes[i] as { characters?: unknown } | undefined;
+    if (!Array.isArray(rawScene?.characters)) {
+      scene.characterIds = inferCharacterIds(scene, characters);
+      continue;
+    }
+    const matched = rawScene.characters
+      .filter((n): n is string => typeof n === "string" && n.trim().length > 0)
+      .map((name) => characters.find((c) => c.name.trim().toLowerCase() === name.trim().toLowerCase())?.id)
+      .filter((id): id is string => Boolean(id));
+    // An explicit empty list means no character is on screen in this scene.
+    scene.characterIds = Array.from(new Set(matched));
+  }
+  const blueprint: Blueprint = {
     title: str(rawObj.title) || deriveTitle(subject),
     logline: str(rawObj.logline),
     concept: str(rawObj.concept),
@@ -611,14 +654,27 @@ export function normalizeBlueprint(
     characters,
     scenes,
     generatedBy,
+    continuity,
   };
+  applyContinuityToPrompts(blueprint, settings);
+  return blueprint;
 }
 
 /** Rebuilds one or both prompts for a scene with a variation. */
-export function regenerateScenePrompts(scene: Scene, settings: ProjectSettings, variation: number): Pick<Scene, "imagePrompt" | "videoPrompt"> {
+export function regenerateScenePrompts(
+  scene: Scene,
+  settings: ProjectSettings,
+  variation: number,
+  source?: ContinuitySource,
+): Pick<Scene, "imagePrompt" | "videoPrompt"> {
   return {
-    imagePrompt: buildImagePrompt(scene, settings, variation),
-    videoPrompt: buildVideoPrompt(scene.videoDirection ?? emptyDirection(), settings, variation),
+    imagePrompt: withContinuityImagePrompt(buildImagePrompt(scene, settings, variation), scene, settings, source),
+    videoPrompt: withContinuityVideoPrompt(
+      buildVideoPrompt(scene.videoDirection ?? emptyDirection(), settings, variation),
+      scene,
+      settings,
+      source,
+    ),
   };
 }
 
@@ -911,6 +967,7 @@ export function guidedScenePrompts(
   kind: "image" | "video" | "both",
   instruction: string,
   attempt = 0,
+  source?: ContinuitySource,
 ): GuidedScenePrompts {
   const traits = readGuidanceTraits(instruction);
   const variation = (hashGuidance(instruction) + Math.max(0, Math.floor(attempt))) % 60;
@@ -921,12 +978,14 @@ export function guidedScenePrompts(
   const result: GuidedScenePrompts = {};
   if (kind === "image" || kind === "both") {
     const base = buildImagePrompt(scene, settings, variation);
-    result.imagePrompt = applyImageGuidance(base, traits, sentence, settings);
+    const guided = applyImageGuidance(base, traits, sentence, settings);
+    result.imagePrompt = withContinuityImagePrompt(guided, scene, settings, source);
   }
   if (kind === "video" || kind === "both") {
     const videoDirection = applyVideoDirectionGuidance(scene, traits);
     const base = buildVideoPrompt(videoDirection, settings, variation);
-    result.videoPrompt = insertVideoSentence(base, sentence, settings);
+    const guided = insertVideoSentence(base, sentence, settings);
+    result.videoPrompt = withContinuityVideoPrompt(guided, scene, settings, source);
     result.videoDirection = videoDirection;
   }
   return result;
@@ -977,9 +1036,11 @@ export function guidedLocalBlueprint(
   if (hasVisualChange) {
     bp.scenes = bp.scenes.map((scene, index) => {
       const variation = (baseSeed + index) % 60;
-      const imagePrompt = applyImageGuidance(buildImagePrompt(scene, settings, variation), traits, visualSentence, settings);
+      const guidedImage = applyImageGuidance(buildImagePrompt(scene, settings, variation), traits, visualSentence, settings);
       const videoDirection = applyVideoDirectionGuidance(scene, traits);
-      const videoPrompt = insertVideoSentence(buildVideoPrompt(videoDirection, settings, variation), visualSentence, settings);
+      const guidedVideo = insertVideoSentence(buildVideoPrompt(videoDirection, settings, variation), visualSentence, settings);
+      const imagePrompt = withContinuityImagePrompt(guidedImage, scene, settings, bp);
+      const videoPrompt = withContinuityVideoPrompt(guidedVideo, scene, settings, bp);
       return {
         ...scene,
         cameraMovement: traits.camera ? videoDirection.camera : scene.cameraMovement,

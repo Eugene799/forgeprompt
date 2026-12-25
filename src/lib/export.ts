@@ -63,6 +63,15 @@ export function buildMarkdown(project: Project): string {
     }
   }
 
+  if (bp.continuity) {
+    lines.push("## Continuity lock");
+    if (bp.continuity.style) lines.push(`- Style: ${bp.continuity.style}`);
+    for (const loc of bp.continuity.locations) {
+      lines.push(`- Location: ${loc.name}${loc.description ? ` — ${loc.description}` : ""}`);
+    }
+    lines.push("");
+  }
+
   lines.push("## Storyboard");
   lines.push("");
   bp.scenes.forEach((s, i) => {

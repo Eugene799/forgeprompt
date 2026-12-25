@@ -2,6 +2,7 @@
 
 import CopyButton from "@/components/CopyButton";
 import { buildVideoPrompt } from "@/lib/prompting";
+import { withContinuityVideoPrompt } from "@/lib/continuity";
 import { VIDEO_MODELS } from "@/lib/options";
 import type { VideoDirection } from "@/lib/types";
 import RewriteControl from "./RewriteControl";
@@ -28,7 +29,11 @@ export default function VideoPromptPanel({ project, updateSettings, updateBluepr
       scenes: b.scenes.map((s) => {
         if (s.id !== sceneId) return s;
         const direction = { ...s.videoDirection, [field]: value };
-        return { ...s, videoDirection: direction, videoPrompt: buildVideoPrompt(direction, project, 0) };
+        return {
+          ...s,
+          videoDirection: direction,
+          videoPrompt: withContinuityVideoPrompt(buildVideoPrompt(direction, project, 0), s, project, b),
+        };
       }),
     }));
   }

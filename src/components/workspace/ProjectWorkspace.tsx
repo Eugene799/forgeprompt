@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import Sidebar from "@/components/Sidebar";
 import type { Blueprint, Project, ProjectSettings, ProjectVersionSummary } from "@/lib/types";
 import { buildImagePrompt, buildVideoPrompt } from "@/lib/prompting";
+import { syncStyleLock, withContinuityImagePrompt, withContinuityVideoPrompt } from "@/lib/continuity";
 import { contentType, formatOption, optionLabel, IMAGE_MODELS, VIDEO_MODELS } from "@/lib/options";
 import { settingsFrom } from "@/lib/project-input";
 import { formatDuration } from "@/lib/format";
@@ -16,15 +17,17 @@ import StoryboardPanel from "./StoryboardPanel";
 import NarrationPanel from "./NarrationPanel";
 import HistoryPanel from "./HistoryPanel";
 import ExportPanel from "./ExportPanel";
+import ContinuityPanel from "./ContinuityPanel";
 import { useStoryboardFrames } from "./useStoryboardFrames";
 
-type TabKey = "script" | "image" | "video" | "storyboard" | "narration" | "history" | "export";
+type TabKey = "script" | "image" | "video" | "storyboard" | "continuity" | "narration" | "history" | "export";
 
 const TABS: { key: TabKey; label: string; icon: string }[] = [
   { key: "script", label: "Script Studio", icon: "✍️" },
   { key: "image", label: "Image Prompt Lab", icon: "🎨" },
   { key: "video", label: "Video Prompt Director", icon: "🎥" },
   { key: "storyboard", label: "Storyboard Studio", icon: "🎞️" },
+  { key: "continuity", label: "Continuity Director", icon: "🧭" },
   { key: "narration", label: "Narration Studio", icon: "🎙️" },
   { key: "history", label: "History", icon: "🕘" },
   { key: "export", label: "Export", icon: "📦" },
@@ -164,13 +167,23 @@ export default function ProjectWorkspace({
   function updateSettings(patch: Partial<ProjectSettings>, options?: { rebuild?: RebuildTarget; immediate?: boolean }) {
     const next: Project = { ...project, ...patch };
     const rebuild = options?.rebuild;
-    if (rebuild && next.blueprint) {
+    const nextBlueprint = next.blueprint;
+    if (rebuild && nextBlueprint) {
+      const continuity = syncStyleLock(nextBlueprint.continuity, project, next);
+      const lockSource = { characters: nextBlueprint.characters, continuity };
       next.blueprint = {
-        ...next.blueprint,
-        scenes: next.blueprint.scenes.map((s, index) => ({
+        ...nextBlueprint,
+        continuity,
+        scenes: nextBlueprint.scenes.map((s, index) => ({
           ...s,
-          imagePrompt: rebuild === "video" ? s.imagePrompt : buildImagePrompt(s, next, index),
-          videoPrompt: rebuild === "image" ? s.videoPrompt : buildVideoPrompt(s.videoDirection, next, index),
+          imagePrompt:
+            rebuild === "video"
+              ? s.imagePrompt
+              : withContinuityImagePrompt(buildImagePrompt(s, next, index), s, next, lockSource),
+          videoPrompt:
+            rebuild === "image"
+              ? s.videoPrompt
+              : withContinuityVideoPrompt(buildVideoPrompt(s.videoDirection, next, index), s, next, lockSource),
         })),
       };
     }
@@ -471,6 +484,7 @@ export default function ProjectWorkspace({
                 generateMissingFrames={generateMissingFrames}
               />
             )}
+            {tab === "continuity" && <ContinuityPanel {...panelProps} />}
             {tab === "narration" && <NarrationPanel {...panelProps} />}
             {tab === "history" && (
               <HistoryPanel

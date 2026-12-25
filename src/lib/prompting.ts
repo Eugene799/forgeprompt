@@ -30,7 +30,7 @@ function lightingFor(settings: ProjectSettings): string {
   return "cinematic lighting with strong contrast and soft volumetric haze";
 }
 
-function styleFor(settings: ProjectSettings): string {
+export function styleFor(settings: ProjectSettings): string {
   switch (settings.style.toLowerCase()) {
     case "cinematic":
       return "cinematic film still, anamorphic lens flare, rich color grading, fine film grain";

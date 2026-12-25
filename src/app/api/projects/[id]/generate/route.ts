@@ -62,6 +62,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         kind,
         scene: target,
         settings: project,
+        blueprint: blueprint,
         projectTitle: project.title,
         variation,
         guidance: guided ? guidance : undefined,

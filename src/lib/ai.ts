@@ -1,5 +1,11 @@
 import type { Blueprint, ProjectSettings, Scene, VideoDirection } from "./types";
 import {
+  applyContinuityToPrompts,
+  continuityBlock,
+  withContinuityImagePrompt,
+  withContinuityVideoPrompt,
+} from "./continuity.ts";
+import {
   guidedLocalBlueprint,
   guidedScenePrompts,
   localBlueprint,
@@ -168,9 +174,14 @@ Return ONLY valid JSON with this exact shape:
   "hook": string (how the piece opens),
   "plot": string[] (one short line per story beat, in order),
   "characters": [{ "name": string, "role": string, "description": string, "appearance": string, "wardrobe": string, "voice": string }],
+  "continuity": {
+    "style": string (locked visual style: palette, lens, lighting, and finish),
+    "locations": [{ "name": string, "description": string (locked visual details of the place) }]
+  },
   "scenes": [{
     "title": string,
     "description": string (one vivid visual sentence describing exactly what the camera sees),
+    "characters": [string] (names of the characters on screen in this scene, copied exactly from the characters list),
     "durationSec": number,
     "dialogue": [{ "speaker": string, "line": string }],
     "narration": string (one or two spoken sentences),
@@ -193,6 +204,8 @@ Rules:
 - The number of scenes MUST equal the requested scene count.
 - The sum of durationSec MUST be close to the requested total duration.
 - Keep characters and locations consistent across all scenes (same names, same wardrobe, same world).
+- Give every on-screen character a clear appearance and wardrobe, and list only the characters who appear on screen in each scene's "characters" array.
+- Lock the look in "continuity": one visual style phrase and one entry per location with concrete visual details.
 - Write all text in the requested language.
 - Do NOT include imagePrompt or videoPrompt fields; the app builds those separately.
 - No markdown, no code fences, no commentary.`;
@@ -357,10 +370,15 @@ Return ONLY valid JSON with this exact shape:
   "hook": string,
   "plot": string[],
   "characters": [{ "id": string, "name": string, "role": string, "description": string, "appearance": string, "wardrobe": string, "voice": string }],
+  "continuity": {
+    "style": string,
+    "locations": [{ "name": string, "description": string }]
+  },
   "scenes": [{
     "id": string,
     "title": string,
     "description": string,
+    "characters": [string] (names of the characters on screen in this scene),
     "durationSec": number,
     "dialogue": [{ "speaker": string, "line": string }],
     "narration": string,
@@ -383,7 +401,8 @@ Rules:
 - Follow the user's rewrite guidance closely. It has priority over the other rules except the JSON shape.
 - Keep every part of the current blueprint that the guidance does not ask to change: story, characters, scene order, timings, ids, and wording.
 - Keep exactly the same number of scenes, keep each scene id, and keep the total duration close to the current total.
-- Keep characters and locations consistent across all scenes.
+- Keep characters and locations consistent across all scenes. Keep the continuity block unless the guidance asks to change it.
+- Keep each scene's "characters" list accurate for the characters on screen.
 - Write all text in the requested language.
 - Do NOT include imagePrompt or videoPrompt fields; the app rebuilds those separately.
 - No markdown, no code fences, no commentary.`;
@@ -396,10 +415,14 @@ function compactBlueprintForRevision(bp: Blueprint): unknown {
     hook: bp.hook,
     plot: bp.plot,
     characters: bp.characters,
+    continuity: bp.continuity,
     scenes: bp.scenes.map((s) => ({
       id: s.id,
       title: s.title,
       description: s.description,
+      characters: (s.characterIds ?? [])
+        .map((id) => bp.characters.find((c) => c.id === id)?.name)
+        .filter((name): name is string => Boolean(name)),
       durationSec: s.durationSec,
       dialogue: s.dialogue,
       narration: s.narration,
@@ -455,7 +478,40 @@ export async function generateGuidedBlueprint(
   return retryBadReply(async () => {
     const reply = await chatJson(provider, REVISION_SYSTEM_PROMPT, buildRevisionPrompt(settings, current, text), 0.7);
     try {
-      return normalizeBlueprint(reply as Partial<Blueprint>, settings, "llm");
+      const next = normalizeBlueprint(reply as Partial<Blueprint>, settings, "llm");
+      const rawScenes = Array.isArray(reply.scenes) ? (reply.scenes as { id?: unknown; characters?: unknown }[]) : [];
+      let promptsNeedRebuild = false;
+
+      // Keep the saved scene map when an edited scene comes back without a character list.
+      for (const scene of next.scenes) {
+        const prev = current.scenes.find((s) => s.id === scene.id);
+        const rawScene = rawScenes.find((s) => typeof s?.id === "string" && s.id === scene.id);
+        if (prev?.characterIds && rawScene && !Array.isArray(rawScene.characters)) {
+          scene.characterIds = prev.characterIds;
+          promptsNeedRebuild = true;
+        }
+      }
+
+      // A reply that leaves out part of the lock keeps the saved part instead of resetting it.
+      if (current.continuity) {
+        const rawContinuity =
+          reply.continuity && typeof reply.continuity === "object"
+            ? (reply.continuity as { style?: unknown; locations?: unknown })
+            : null;
+        const keepStyle = !rawContinuity || typeof rawContinuity.style !== "string" || !rawContinuity.style.trim();
+        const keepLocations = !rawContinuity || !Array.isArray(rawContinuity.locations);
+        if (keepStyle || keepLocations) {
+          next.continuity = {
+            style: keepStyle ? current.continuity.style : next.continuity?.style ?? current.continuity.style,
+            locations: keepLocations
+              ? current.continuity.locations
+              : next.continuity?.locations ?? current.continuity.locations,
+          };
+          promptsNeedRebuild = true;
+        }
+      }
+      if (promptsNeedRebuild) applyContinuityToPrompts(next, settings);
+      return next;
     } catch (err) {
       const detail = err instanceof Error ? err.message : "";
       throw new AiWriterError(
@@ -493,10 +549,17 @@ function projectContextBlock(settings: ProjectSettings, projectTitle?: string): 
   ].join("\n");
 }
 
-function buildImageVariationPrompt(scene: Scene, settings: ProjectSettings, projectTitle?: string, guidance?: string): string {
+function buildImageVariationPrompt(
+  scene: Scene,
+  settings: ProjectSettings,
+  projectTitle?: string,
+  guidance?: string,
+  blueprint?: Blueprint,
+): string {
   const modelKey = settings.targetImageModel;
   const modelLabel = optionLabel(IMAGE_MODELS, modelKey);
   const formatNote = imageFormatNote(modelKey, settings.aspectRatio);
+  const continuity = continuityBlock(scene, blueprint);
   return [
     "Write a fresh variation of the image-generation prompt for one scene of this production.",
     "",
@@ -511,6 +574,7 @@ function buildImageVariationPrompt(scene: Scene, settings: ProjectSettings, proj
     '"""',
     scene.imagePrompt,
     '"""',
+    ...(continuity ? ["", continuity] : []),
     ...(guidance
       ? [
           "",
@@ -522,6 +586,7 @@ function buildImageVariationPrompt(scene: Scene, settings: ProjectSettings, proj
     "",
     "Rules:",
     "- Give a genuinely different take. Change the camera angle, framing, composition, depth, or lighting intent, while keeping the same subject, story beat, characters, and location.",
+    "- Include every locked character look, location, and style detail above exactly as written.",
     "- Do not copy the current prompt's wording or opening. Write one ready-to-paste prompt.",
     `- Format for this generator: ${formatNote}`,
     "- Write the prompt in English (image generators work best in English).",
@@ -529,10 +594,17 @@ function buildImageVariationPrompt(scene: Scene, settings: ProjectSettings, proj
   ].join("\n");
 }
 
-function buildVideoVariationPrompt(scene: Scene, settings: ProjectSettings, projectTitle?: string, guidance?: string): string {
+function buildVideoVariationPrompt(
+  scene: Scene,
+  settings: ProjectSettings,
+  projectTitle?: string,
+  guidance?: string,
+  blueprint?: Blueprint,
+): string {
   const modelKey = settings.targetVideoModel;
   const modelLabel = optionLabel(VIDEO_MODELS, modelKey);
   const formatNote = videoFormatNote(modelKey);
+  const continuity = continuityBlock(scene, blueprint);
   return [
     "Write a fresh image-to-video variation for one scene of this production.",
     "",
@@ -550,6 +622,7 @@ function buildVideoVariationPrompt(scene: Scene, settings: ProjectSettings, proj
     '"""',
     scene.videoPrompt,
     '"""',
+    ...(continuity ? ["", continuity] : []),
     ...(guidance
       ? [
           "",
@@ -561,6 +634,7 @@ function buildVideoVariationPrompt(scene: Scene, settings: ProjectSettings, proj
     "",
     "Rules:",
     "- Give a genuinely different take. Choose a different camera movement and/or subject action while keeping the same story beat, characters, location, and look.",
+    "- Include every locked character look, location, and style detail above exactly as written.",
     "- Do not copy the current prompt's wording or opening. Write one ready-to-paste prompt.",
     `- Format for this generator: ${formatNote}`,
     "- Write the prompt in English (video generators work best in English).",
@@ -607,6 +681,7 @@ export interface ScenePromptVariationInput {
   projectTitle?: string;
   variation?: number;
   guidance?: string;
+  blueprint?: Blueprint;
 }
 
 export interface ScenePromptVariationResult {
@@ -627,6 +702,7 @@ export interface ScenePromptVariationResult {
  */
 export async function generateScenePromptVariation(input: ScenePromptVariationInput): Promise<ScenePromptVariationResult> {
   const { kind, scene, settings } = input;
+  const source = input.blueprint;
   const provider = writerProvider();
   const guidance = (input.guidance || "").replace(/\s+/g, " ").trim();
   const wantsImage = kind === "image" || kind === "both";
@@ -638,7 +714,7 @@ export async function generateScenePromptVariation(input: ScenePromptVariationIn
       let last: ReturnType<typeof guidedScenePrompts> | null = null;
       // Guided template variations can repeat, so walk forward until the result differs.
       for (let attempt = 0; attempt < 8; attempt++) {
-        const fresh = guidedScenePrompts(scene, settings, kind, guidance, start + attempt);
+        const fresh = guidedScenePrompts(scene, settings, kind, guidance, start + attempt, source);
         last = fresh;
         const imageSame = !wantsImage || fresh.imagePrompt === scene.imagePrompt;
         const videoSame = !wantsVideo || fresh.videoPrompt === scene.videoPrompt;
@@ -662,7 +738,7 @@ export async function generateScenePromptVariation(input: ScenePromptVariationIn
     const start = Number.isFinite(Number(input.variation)) ? Number(input.variation) : Math.floor(Math.random() * 8) + 1;
     // Template variations repeat after a few steps, so walk forward until the result differs.
     for (let attempt = 0; attempt < 8; attempt++) {
-      const fresh = regenerateScenePrompts(scene, settings, start + attempt);
+      const fresh = regenerateScenePrompts(scene, settings, start + attempt, source);
       const imagePrompt = wantsImage ? fresh.imagePrompt : undefined;
       const videoPrompt = wantsVideo ? fresh.videoPrompt : undefined;
       const imageSame = imagePrompt !== undefined && imagePrompt === scene.imagePrompt;
@@ -670,7 +746,7 @@ export async function generateScenePromptVariation(input: ScenePromptVariationIn
       if (!imageSame && !videoSame) return { imagePrompt, videoPrompt, usedAi: false };
     }
     // Safety tail: the template set always produces a different prompt within 8 steps.
-    const fresh = regenerateScenePrompts(scene, settings, start);
+    const fresh = regenerateScenePrompts(scene, settings, start, source);
     return {
       imagePrompt: wantsImage ? fresh.imagePrompt : undefined,
       videoPrompt: wantsVideo ? fresh.videoPrompt : undefined,
@@ -682,20 +758,35 @@ export async function generateScenePromptVariation(input: ScenePromptVariationIn
 
   if (wantsImage) {
     const prompt = await retryBadReply(async () => {
-      const reply = await chatJson(provider, VARIATION_SYSTEM_PROMPT, buildImageVariationPrompt(scene, settings, input.projectTitle, guidance), 0.9);
+      const reply = await chatJson(
+        provider,
+        VARIATION_SYSTEM_PROMPT,
+        buildImageVariationPrompt(scene, settings, input.projectTitle, guidance, source),
+        0.9,
+      );
       return readPrompt(reply, provider, "image");
     });
-    result.imagePrompt = enforceImagePromptFormat(prompt, settings);
+    result.imagePrompt = withContinuityImagePrompt(enforceImagePromptFormat(prompt, settings), scene, settings, source);
   }
 
   if (wantsVideo) {
     const fresh = await retryBadReply(async () => {
-      const reply = await chatJson(provider, VARIATION_SYSTEM_PROMPT, buildVideoVariationPrompt(scene, settings, input.projectTitle, guidance), 0.9);
+      const reply = await chatJson(
+        provider,
+        VARIATION_SYSTEM_PROMPT,
+        buildVideoVariationPrompt(scene, settings, input.projectTitle, guidance, source),
+        0.9,
+      );
       const videoPrompt = readPrompt(reply, provider, "video");
       const videoDirection = readDirection(reply, provider);
       return { videoPrompt, videoDirection };
     });
-    result.videoPrompt = enforceVideoPromptFormat(fresh.videoPrompt, fresh.videoDirection, settings);
+    result.videoPrompt = withContinuityVideoPrompt(
+      enforceVideoPromptFormat(fresh.videoPrompt, fresh.videoDirection, settings),
+      scene,
+      settings,
+      source,
+    );
     result.videoDirection = fresh.videoDirection;
   }
 

@@ -25,6 +25,10 @@
 
 5. Start the app with `npm run dev`.
 
+## Continuity Director
+
+Each new blueprint gets a continuity lock: a style phrase, location locks, and each on-screen character's appearance and wardrobe. The lock is added to that scene's image and video prompts, including rebuilt prompts and AI prompt variations. Open the **Continuity Director** tab in a project to edit locks, map characters to scenes, review conflict warnings, and apply the locks to every scene prompt. Older blueprints without a lock show a **Create continuity lock** button. Continuity data lives in the project blueprint, so version history and exports include it.
+
 ## Tests
 
 Run these from the project root after `npm install`:

@@ -16,6 +16,18 @@ export interface DialogueLine {
   line: string;
 }
 
+export interface ContinuityLocation {
+  id: string;
+  name: string;
+  description: string;
+}
+
+/** Locked visual details that every scene prompt should keep the same. */
+export interface ContinuityLock {
+  style: string;
+  locations: ContinuityLocation[];
+}
+
 export interface VideoDirection {
   subject: string;
   action: string;
@@ -40,6 +52,8 @@ export interface Scene {
   imagePrompt: string;
   videoPrompt: string;
   videoDirection: VideoDirection;
+  /** IDs of the locked characters who appear on screen in this scene. */
+  characterIds?: string[];
 }
 
 export interface Blueprint {
@@ -51,6 +65,7 @@ export interface Blueprint {
   characters: Character[];
   scenes: Scene[];
   generatedBy: "llm" | "local";
+  continuity?: ContinuityLock;
 }
 
 export interface ProjectSettings {

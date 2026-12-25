@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import CopyButton from "@/components/CopyButton";
 import { buildImagePrompt, buildVideoPrompt } from "@/lib/prompting";
+import { withContinuityImagePrompt, withContinuityVideoPrompt } from "@/lib/continuity";
 import { clamp, formatDuration, sceneRange, uid } from "@/lib/format";
 import type { DialogueLine, Scene } from "@/lib/types";
 import RewriteControl from "./RewriteControl";
@@ -66,6 +67,7 @@ export default function StoryboardPanel({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(bp?.scenes[0] ? [bp.scenes[0].id] : []));
 
   if (!bp) return <p className="text-sm text-slate-400">No blueprint yet.</p>;
+  const lockSource = bp;
 
   const total = bp.scenes.reduce((a, s) => a + s.durationSec, 0);
   let cursor = 0;
@@ -103,7 +105,7 @@ export default function StoryboardPanel({
     patchScene(scene.id, {
       durationSec: seconds,
       videoDirection,
-      videoPrompt: buildVideoPrompt(videoDirection, project, 0),
+      videoPrompt: withContinuityVideoPrompt(buildVideoPrompt(videoDirection, project, 0), scene, project, lockSource),
     });
   }
 
@@ -145,8 +147,9 @@ export default function StoryboardPanel({
       videoPrompt: "",
       videoDirection,
     };
-    fresh.imagePrompt = buildImagePrompt(fresh, project, n);
-    fresh.videoPrompt = buildVideoPrompt(videoDirection, project, n);
+    fresh.characterIds = [];
+    fresh.imagePrompt = withContinuityImagePrompt(buildImagePrompt(fresh, project, n), fresh, project, lockSource);
+    fresh.videoPrompt = withContinuityVideoPrompt(buildVideoPrompt(videoDirection, project, n), fresh, project, lockSource);
     updateBlueprint((b) => ({ ...b, scenes: [...b.scenes, fresh] }), true);
     setExpanded((prev) => new Set(prev).add(fresh.id));
   }
@@ -172,10 +175,10 @@ export default function StoryboardPanel({
         cameraMovement: "Slow pull-back to reveal the wider world",
         videoDirection: { ...s.videoDirection, camera: "Slow pull-back to reveal the wider world", timing: `${second} seconds` },
       };
-      a.imagePrompt = buildImagePrompt(a, project, index);
-      a.videoPrompt = buildVideoPrompt(a.videoDirection, project, index);
-      bScene.imagePrompt = buildImagePrompt(bScene, project, index + 1);
-      bScene.videoPrompt = buildVideoPrompt(bScene.videoDirection, project, index + 1);
+      a.imagePrompt = withContinuityImagePrompt(buildImagePrompt(a, project, index), a, project, lockSource);
+      a.videoPrompt = withContinuityVideoPrompt(buildVideoPrompt(a.videoDirection, project, index), a, project, lockSource);
+      bScene.imagePrompt = withContinuityImagePrompt(buildImagePrompt(bScene, project, index + 1), bScene, project, lockSource);
+      bScene.videoPrompt = withContinuityVideoPrompt(buildVideoPrompt(bScene.videoDirection, project, index + 1), bScene, project, lockSource);
       scenes.splice(index, 1, a, bScene);
       return { ...b, scenes };
     }, true);
