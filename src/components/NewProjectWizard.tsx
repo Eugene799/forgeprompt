@@ -33,6 +33,9 @@ export default function NewProjectWizard() {
   const [formatVal, setFormatVal] = useState(ct.formats[0].value);
   const [sceneCount, setSceneCount] = useState(ct.defaultScenes);
   const [idea, setIdea] = useState("");
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [urlLoading, setUrlLoading] = useState(false);
+  const [urlStatus, setUrlStatus] = useState<{ error: boolean; text: string } | null>(null);
   const [style, setStyle] = useState("Cinematic");
   const [mood, setMood] = useState("Dramatic");
   const [aspectRatio, setAspectRatio] = useState("9:16");
@@ -69,6 +72,33 @@ export default function NewProjectWizard() {
       return;
     }
     setStep((s) => Math.min(5, s + 1));
+  }
+
+  async function importUrl() {
+    setUrlStatus(null);
+    if (!sourceUrl.trim()) {
+      setUrlStatus({ error: true, text: "Enter a web link first." });
+      return;
+    }
+    setUrlLoading(true);
+    try {
+      const res = await fetch("/api/url-to-prompt", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: sourceUrl.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || typeof data.idea !== "string") {
+        setUrlStatus({ error: true, text: data.error || "Could not read that link. Please try again." });
+        return;
+      }
+      setIdea(data.idea);
+      setUrlStatus({ error: false, text: `Imported from ${data.title || data.url}. You can edit the idea below.` });
+    } catch {
+      setUrlStatus({ error: true, text: "Network error. Please try again." });
+    } finally {
+      setUrlLoading(false);
+    }
   }
 
   async function generate() {
@@ -176,6 +206,36 @@ export default function NewProjectWizard() {
           <div>
             <h2 className="mb-1 text-lg font-semibold text-white">Describe your idea</h2>
             <p className="mb-5 text-sm text-slate-400">What story or video do you want to create? One or two clear sentences work best.</p>
+            <div className="mb-5 rounded-xl border border-line bg-panel2 p-4">
+              <label className="label" htmlFor="source-url">
+                Or start from a link
+              </label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  id="source-url"
+                  type="url"
+                  className="input"
+                  value={sourceUrl}
+                  onChange={(e) => setSourceUrl(e.target.value)}
+                  placeholder="https://example.com/article"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (!urlLoading) importUrl();
+                    }
+                  }}
+                />
+                <button type="button" onClick={importUrl} disabled={urlLoading} className="btn btn-ghost shrink-0">
+                  {urlLoading ? "Reading page…" : "Use this link"}
+                </button>
+              </div>
+              <p className="mt-2 text-xs text-slate-500">We read the page and fill the idea below. You can edit it.</p>
+              {urlStatus && (
+                <p role={urlStatus.error ? "alert" : undefined} className={`mt-2 text-xs ${urlStatus.error ? "text-red-300" : "text-emerald-300"}`}>
+                  {urlStatus.text}
+                </p>
+              )}
+            </div>
             <textarea
               className="textarea min-h-36 text-base"
               value={idea}
