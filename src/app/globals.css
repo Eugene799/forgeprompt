@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink: #07080d;
+  --color-panel: #0f121b;
+  --color-panel2: #151a27;
+  --color-line: #242a3c;
+  --color-accent: #ff8a3d;
+  --color-accent2: #ffb066;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-ink text-slate-200 antialiased;
+    font-family: var(--font-sans);
+  }
+  ::selection {
+    background: rgba(255, 138, 61, 0.35);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #2a3147 transparent;
+  }
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3.5 py-2 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply bg-accent text-black hover:bg-accent2;
+  }
+  .btn-ghost {
+    @apply border border-line bg-panel2 text-slate-200 hover:border-slate-500 hover:text-white;
+  }
+  .btn-danger {
+    @apply border border-red-500/30 bg-transparent text-red-300 hover:bg-red-500/10;
+  }
+  .btn-sm {
+    @apply rounded-md px-2.5 py-1 text-xs;
+  }
+  .input {
+    @apply w-full rounded-lg border border-line bg-ink px-3 py-2 text-sm text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-accent;
+  }
+  .textarea {
+    @apply w-full resize-y rounded-lg border border-line bg-ink px-3 py-2 text-sm leading-relaxed text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-accent;
+  }
+  .label {
+    @apply mb-1.5 block text-[11px] font-semibold tracking-wider text-slate-400 uppercase;
+  }
+  .card {
+    @apply rounded-xl border border-line bg-panel;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full border border-line bg-panel2 px-2.5 py-0.5 text-[11px] font-medium text-slate-300;
+  }
+  .prompt-box {
+    @apply w-full resize-y rounded-lg border border-line bg-black/50 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap text-amber-100/90 outline-none focus:border-accent;
+  }
+  .nav-link {
+    @apply flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-slate-300 transition hover:bg-panel2 hover:text-white;
+  }
+  .nav-link-active {
+    @apply bg-panel2 text-white;
+  }
+}
