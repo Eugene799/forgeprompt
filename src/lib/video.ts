@@ -466,15 +466,13 @@ export async function generateVideoClip(input: VideoClipInput): Promise<VideoCli
     const checked = readClipBytes(bytes, res.headers.get("content-type"));
     // VideoGen often returns null width/height for generated video sources.
     // Read the real size from the downloaded MP4 track header instead.
-    const measured = apiWidth && apiHeight ? null : mp4VideoDimensions(checked.bytes);
-    const width = apiWidth ?? measured?.width ?? null;
-    const height = apiHeight ?? measured?.height ?? null;
+    const size = apiWidth && apiHeight ? { width: apiWidth, height: apiHeight } : mp4VideoDimensions(checked.bytes);
     return {
       ...checked,
       model,
       provider: "videogen",
       durationSec,
-      resolution: resolutionLabel(width, height),
+      resolution: resolutionLabel(size.width, size.height),
     };
   } catch (err) {
     if (err instanceof VideoProviderError) throw err;
