@@ -12,6 +12,8 @@ import {
 } from "@/lib/ai";
 import { sanitizeSettings, settingsFrom } from "@/lib/project-input";
 import type { ProjectSettings } from "@/lib/types";
+import { consumeUsage, refundUsage } from "@/lib/usage";
+import { usageLimitMessage } from "@/lib/plans";
 
 function quotedGuidance(guidance: string): string {
   const short = guidance.length > 80 ? `${guidance.slice(0, 79)}…` : guidance;
@@ -93,10 +95,24 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
 
     if (body.action === "full") {
+      const used = await consumeUsage("blueprint");
+      if (!used.allowed) {
+        return NextResponse.json(
+          { error: usageLimitMessage("blueprint", used.limit), code: "usage_limit" },
+          { status: 403 },
+        );
+      }
       const nextSettings = sanitizeSettings(body.settings as Partial<ProjectSettings> | undefined, project);
-      const blueprint = guided
-        ? await generateGuidedBlueprint(nextSettings, project.blueprint, guidance)
-        : await generateBlueprint(nextSettings);
+      let blueprint;
+      try {
+        blueprint = guided
+          ? await generateGuidedBlueprint(nextSettings, project.blueprint, guidance)
+          : await generateBlueprint(nextSettings);
+      } catch (err) {
+        // Nothing was saved, so the reserved blueprint generation goes back.
+        await refundUsage("blueprint");
+        throw err;
+      }
       const label = guided ? `Before guided blueprint rewrite: ${quotedGuidance(guidance)}` : "Before blueprint regeneration";
       await recordVersion(
         user.id,

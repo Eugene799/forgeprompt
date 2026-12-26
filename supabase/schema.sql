@@ -390,3 +390,185 @@ create policy "Users can delete their own storyboard frames"
     bucket_id = 'storyboard-frames'
     and (storage.foldername(name))[1] = (select auth.uid())::text
   );
+
+-- ---------------------------------------------------------------------------
+-- Plans, billing, and monthly usage limits
+-- ---------------------------------------------------------------------------
+
+-- Monthly generation limits for each plan. Limits shown in src/lib/plans.ts must match.
+create table if not exists public.plan_limits (
+  plan text not null check (plan in ('free', 'pro', 'studio')),
+  feature text not null check (feature in ('blueprint', 'frame', 'clip')),
+  monthly_limit integer not null check (monthly_limit >= 0),
+  primary key (plan, feature)
+);
+
+-- Older installs may still have the two-feature check constraint. Replace it so clips fit.
+alter table public.plan_limits drop constraint if exists plan_limits_feature_check;
+alter table public.plan_limits
+  add constraint plan_limits_feature_check check (feature in ('blueprint', 'frame', 'clip'));
+
+insert into public.plan_limits (plan, feature, monthly_limit) values
+  ('free', 'blueprint', 5),
+  ('free', 'frame', 5),
+  ('free', 'clip', 2),
+  ('pro', 'blueprint', 50),
+  ('pro', 'frame', 200),
+  ('pro', 'clip', 50),
+  ('studio', 'blueprint', 200),
+  ('studio', 'frame', 1000),
+  ('studio', 'clip', 200)
+on conflict (plan, feature) do nothing;
+
+-- One row per user with a paid plan or a Stripe customer id. Updated only by the
+-- Stripe webhook (server-side, service role). Missing row means the Free plan.
+create table if not exists public.user_plans (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  plan text not null default 'free' check (plan in ('free', 'pro', 'studio')),
+  stripe_customer_id text unique,
+  stripe_subscription_id text,
+  subscription_status text not null default '',
+  current_period_end timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- One counter row per user, feature, and UTC month.
+create table if not exists public.usage_counters (
+  user_id uuid not null references auth.users (id) on delete cascade,
+  feature text not null check (feature in ('blueprint', 'frame', 'clip')),
+  period_start date not null,
+  count integer not null default 0 check (count >= 0),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, feature, period_start)
+);
+
+-- Older installs may still have the two-feature check constraint. Replace it so clips fit.
+alter table public.usage_counters drop constraint if exists usage_counters_feature_check;
+alter table public.usage_counters
+  add constraint usage_counters_feature_check check (feature in ('blueprint', 'frame', 'clip'));
+
+drop trigger if exists user_plans_set_updated_at on public.user_plans;
+create trigger user_plans_set_updated_at
+  before update on public.user_plans
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists usage_counters_set_updated_at on public.usage_counters;
+create trigger usage_counters_set_updated_at
+  before update on public.usage_counters
+  for each row execute function public.set_updated_at();
+
+-- Atomically reserves one generation for the signed-in user. The plan and limit
+-- come from the tables above, so a client cannot raise its own limit.
+create or replace function public.consume_usage(p_feature text)
+returns table (allowed boolean, used integer, limit_value integer, period_day date)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid := auth.uid();
+  v_plan text := 'free';
+  v_limit integer := 0;
+  v_period date := (date_trunc('month', now() at time zone 'utc'))::date;
+  v_count integer;
+begin
+  if v_user is null or p_feature not in ('blueprint', 'frame', 'clip') then
+    return query select false, 0, 0, v_period;
+    return;
+  end if;
+
+  select coalesce(up.plan, 'free') into v_plan
+    from public.user_plans up where up.user_id = v_user;
+  if v_plan is null then
+    v_plan := 'free';
+  end if;
+
+  select coalesce(pl.monthly_limit, 0) into v_limit
+    from public.plan_limits pl where pl.plan = v_plan and pl.feature = p_feature;
+  if v_limit is null then
+    v_limit := 0;
+  end if;
+
+  insert into public.usage_counters (user_id, feature, period_start, count)
+    values (v_user, p_feature, v_period, 0)
+    on conflict (user_id, feature, period_start) do nothing;
+
+  select uc.count into v_count
+    from public.usage_counters uc
+    where uc.user_id = v_user and uc.feature = p_feature and uc.period_start = v_period
+    for update;
+
+  if v_count >= v_limit then
+    return query select false, v_count, v_limit, v_period;
+    return;
+  end if;
+
+  update public.usage_counters uc
+    set count = uc.count + 1
+    where uc.user_id = v_user and uc.feature = p_feature and uc.period_start = v_period
+    returning uc.count into v_count;
+
+  return query select true, v_count, v_limit, v_period;
+end;
+$$;
+
+-- Gives one reserved generation back when the provider fails and nothing was made.
+create or replace function public.refund_usage(p_feature text)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid := auth.uid();
+  v_period date := (date_trunc('month', now() at time zone 'utc'))::date;
+  v_count integer := 0;
+begin
+  if v_user is null or p_feature not in ('blueprint', 'frame', 'clip') then
+    return 0;
+  end if;
+  update public.usage_counters uc
+    set count = greatest(uc.count - 1, 0)
+    where uc.user_id = v_user and uc.feature = p_feature and uc.period_start = v_period
+    returning uc.count into v_count;
+  return coalesce(v_count, 0);
+end;
+$$;
+
+revoke all on function public.consume_usage(text) from public, anon, authenticated;
+grant execute on function public.consume_usage(text) to authenticated;
+revoke all on function public.refund_usage(text) from public, anon, authenticated;
+grant execute on function public.refund_usage(text) to authenticated;
+
+revoke all on table public.plan_limits from anon, authenticated;
+revoke all on table public.user_plans from anon, authenticated;
+revoke all on table public.usage_counters from anon, authenticated;
+grant select on table public.plan_limits to authenticated;
+grant select on table public.user_plans to authenticated;
+grant select on table public.usage_counters to authenticated;
+grant all on table public.plan_limits to service_role;
+grant all on table public.user_plans to service_role;
+grant all on table public.usage_counters to service_role;
+
+alter table public.plan_limits enable row level security;
+alter table public.user_plans enable row level security;
+alter table public.usage_counters enable row level security;
+
+drop policy if exists "Signed-in users can read plan limits" on public.plan_limits;
+create policy "Signed-in users can read plan limits"
+  on public.plan_limits for select
+  to authenticated
+  using (true);
+
+drop policy if exists "Users can read their own plan" on public.user_plans;
+create policy "Users can read their own plan"
+  on public.user_plans for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
+drop policy if exists "Users can read their own usage" on public.usage_counters;
+create policy "Users can read their own usage"
+  on public.usage_counters for select
+  to authenticated
+  using ((select auth.uid()) = user_id);

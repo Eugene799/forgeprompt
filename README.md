@@ -25,6 +25,38 @@
 
 5. Start the app with `npm run dev`.
 
+## Plans and billing
+
+Blueprint generation, key frame generation, and video clip generation have monthly limits per plan. Limits are in `src/lib/plans.ts` and in the `plan_limits` table from `supabase/schema.sql`:
+
+- Free: 5 blueprint generations, 5 key frames, and 2 video clips each month.
+- Pro ($12/month): 50 blueprint generations, 200 key frames, and 50 video clips each month.
+- Studio ($29/month): 200 blueprint generations, 1000 key frames, and 200 video clips each month.
+
+### Turn on live payments
+
+1. Run the latest `supabase/schema.sql` (or the billing section) in the Supabase SQL Editor.
+2. Set these project secrets in Freebuff (Settings -> Project settings -> Secrets), or in `.env.local` for local work:
+   - `STRIPE_SECRET_KEY`: the live secret key (`sk_live_...`) from Stripe -> Developers -> API keys.
+   - `SUPABASE_SERVICE_ROLE_KEY`: the Supabase service role key. The webhook needs it to save plans.
+   - `STRIPE_WEBHOOK_SECRET`: the signing secret (`whsec_...`) from step 4.
+   - `STRIPE_PRICE_PRO` and `STRIPE_PRICE_STUDIO` (optional): the live monthly price ids for Pro ($12) and Studio ($29). The defaults are already the live PromptForge prices in the Stripe account.
+3. In Stripe -> Settings -> Billing -> Customer portal, turn on the billing portal once. Users change or cancel plans there.
+4. In Stripe -> Developers -> Webhooks, add an endpoint for `https://<your-domain>/api/billing/webhook`. Select these events: `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, and `customer.subscription.deleted`. Copy its signing secret into `STRIPE_WEBHOOK_SECRET`, then restart the app.
+5. Open Account as a paid test user and check that the plan shows Pro or Studio, that Upgrade buttons are gone, and that Manage billing opens the portal.
+
+### Test safely before going live
+
+1. In Stripe, turn on Test mode. Copy the test secret key (`sk_test_...`).
+2. Create test prices for Pro and Studio (or repeat step 2 with the test-mode price ids in `STRIPE_PRICE_PRO` and `STRIPE_PRICE_STUDIO`). Never mix live prices with a test key.
+3. For local webhooks, run `stripe login` and then `stripe listen --forward-to localhost:3000/api/billing/webhook`. Put the `whsec_...` it prints into `STRIPE_WEBHOOK_SECRET`, and start the app.
+4. Sign in as a new test user. Click Upgrade to Pro and pay with test card `4242 4242 4242 4242`, any future date, and any CVC.
+5. Check the Supabase table `public.user_plans`: the row must show `plan = pro`, `subscription_status = active`, and a `stripe_customer_id`. Check that the Account page shows Pro and no Upgrade buttons.
+6. Open Manage billing, cancel the test subscription, and check that the row returns to `plan = free`.
+7. When the test run looks right, remove the test-mode secrets and set the live values from the steps above. Test-mode prices and live prices have different ids and keys.
+
+Users upgrade and manage their plan on the Account page. Stripe Checkout starts the subscription, and the webhook saves the plan in `public.user_plans`. Checkout is blocked while a paid plan or open subscription exists; plan changes and cancellations go through the Stripe billing portal. The webhook reads the plan from the subscription price, so a plan change in the portal updates the saved plan. Each blueprint generation, key frame, and video clip reserves one unit through `public.consume_usage()` before the provider is called, and gets it back through `public.refund_usage()` when the provider fails and nothing was made. Scene prompt rewrites and edits do not count toward the limit. Without `STRIPE_SECRET_KEY`, billing is off and the Account page says so; limits still apply to the Free plan.
+
 ## Continuity Director
 
 Each new blueprint gets a continuity lock: a style phrase, location locks, and each on-screen character's appearance and wardrobe. The lock is added to that scene's image and video prompts, including rebuilt prompts and AI prompt variations. Open the **Continuity Director** tab in a project to edit locks, map characters to scenes, review conflict warnings, and apply the locks to every scene prompt. Older blueprints without a lock show a **Create continuity lock** button. Continuity data lives in the project blueprint, so version history and exports include it.

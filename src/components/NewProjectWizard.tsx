@@ -44,6 +44,7 @@ export default function NewProjectWizard() {
   const [targetImageModel, setTargetImageModel] = useState("universal");
   const [targetVideoModel, setTargetVideoModel] = useState("universal");
   const [error, setError] = useState("");
+  const [limitReached, setLimitReached] = useState(false);
   const [generating, setGenerating] = useState(false);
 
   const fmt = useMemo(() => ct.formats.find((f) => f.value === formatVal) ?? ct.formats[0], [ct, formatVal]);
@@ -103,6 +104,7 @@ export default function NewProjectWizard() {
 
   async function generate() {
     setError("");
+    setLimitReached(false);
     setGenerating(true);
     try {
       const res = await fetch("/api/projects", {
@@ -126,6 +128,7 @@ export default function NewProjectWizard() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.error || "Could not generate the blueprint. Please try again.");
+        setLimitReached(data.code === "usage_limit");
         setGenerating(false);
         return;
       }
@@ -445,7 +448,12 @@ export default function NewProjectWizard() {
 
         {error && (
           <p role="alert" className="mt-5 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-300">
-            {error}
+            {error}{" "}
+            {limitReached && (
+              <Link href="/account" className="font-semibold underline hover:text-white">
+                See plans
+              </Link>
+            )}
           </p>
         )}
 

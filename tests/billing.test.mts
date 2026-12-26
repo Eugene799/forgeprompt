@@ -1,0 +1,186 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import {
+  PLANS,
+  PAID_PLANS,
+  formatPrice,
+  isPaidPlan,
+  usageLimitMessage,
+} from "../src/lib/plans.ts";
+import {
+  billingErrorStatus,
+  encodeStripeParams,
+  isOpenSubscriptionStatus,
+  planFromPriceId,
+  priceIdFor,
+  subscriptionUpdateFrom,
+  verifyStripeSignature,
+} from "../src/lib/stripe.ts";
+
+function sign(payload: string, timestamp: number, secret: string): string {
+  const sig = createHmac("sha256", secret).update(`${timestamp}.${payload}`).digest("hex");
+  return `t=${timestamp},v1=${sig}`;
+}
+
+test("plan limits and prices are consistent", () => {
+  assert.deepEqual(PLANS.free.limits, { blueprint: 5, frame: 5, clip: 2 });
+  assert.deepEqual(PLANS.pro.limits, { blueprint: 50, frame: 200, clip: 50 });
+  assert.deepEqual(PLANS.studio.limits, { blueprint: 200, frame: 1000, clip: 200 });
+  assert.equal(PAID_PLANS.length, 2);
+  assert.equal(isPaidPlan("pro"), true);
+  assert.equal(isPaidPlan("studio"), true);
+  assert.equal(isPaidPlan("free"), false);
+  assert.equal(isPaidPlan("gold"), false);
+  assert.equal(formatPrice(1200), "$12");
+  assert.equal(formatPrice(2950), "$29.50");
+  const message = usageLimitMessage("blueprint", 5);
+  assert.match(message, /5 blueprint generations/);
+  assert.match(message, /Upgrade/);
+  assert.match(usageLimitMessage("frame", 1), /1 key frame generation /);
+  assert.match(usageLimitMessage("clip", 2), /2 video clip generations/);
+});
+
+test("paid plans map to monthly Stripe price ids", () => {
+  assert.match(priceIdFor("pro") ?? "", /^price_/);
+  assert.match(priceIdFor("studio") ?? "", /^price_/);
+  assert.equal(priceIdFor("free"), null);
+  assert.equal(planFromPriceId(priceIdFor("pro") ?? ""), "pro");
+  assert.equal(planFromPriceId(priceIdFor("studio") ?? ""), "studio");
+  assert.equal(planFromPriceId("price_other"), null);
+});
+
+test("open subscription statuses and billing error status mapping", () => {
+  for (const status of ["active", "trialing", "past_due", "unpaid", "incomplete", "paused"]) {
+    assert.equal(isOpenSubscriptionStatus(status), true, status);
+  }
+  for (const status of ["canceled", "incomplete_expired", "", "nope"]) {
+    assert.equal(isOpenSubscriptionStatus(status), false, status);
+  }
+  assert.equal(billingErrorStatus(503), 503);
+  assert.equal(billingErrorStatus(400), 400);
+  assert.equal(billingErrorStatus(404), 400);
+  assert.equal(billingErrorStatus(500), 502);
+});
+
+test("encodeStripeParams flattens nested objects and arrays", () => {
+  const text = encodeStripeParams({
+    mode: "subscription",
+    line_items: [{ price: "price_123", quantity: 1 }],
+    metadata: { user_id: "u 1", plan: "pro" },
+    trial: undefined,
+    allow_promotion_codes: true,
+  });
+  const params = new URLSearchParams(text);
+  assert.equal(params.get("mode"), "subscription");
+  assert.equal(params.get("line_items[0][price]"), "price_123");
+  assert.equal(params.get("line_items[0][quantity]"), "1");
+  assert.equal(params.get("metadata[user_id]"), "u 1");
+  assert.equal(params.get("metadata[plan]"), "pro");
+  assert.equal(params.get("allow_promotion_codes"), "true");
+  assert.equal(params.has("trial"), false);
+});
+
+test("verifyStripeSignature accepts a fresh signature and rejects bad or old ones", () => {
+  const payload = JSON.stringify({ type: "checkout.session.completed" });
+  const secret = "whsec_test";
+  const now = 1_800_000_000;
+  assert.equal(verifyStripeSignature(payload, sign(payload, now, secret), secret, 300, now), true);
+  assert.equal(verifyStripeSignature(payload, sign(payload, now, secret), secret, 300, now + 100), true);
+  assert.equal(verifyStripeSignature(payload, sign(payload, now + 10, secret), secret, 300, now), true);
+  assert.equal(verifyStripeSignature(payload, sign(payload, now, "whsec_wrong"), secret, 300, now), false);
+  assert.equal(verifyStripeSignature(payload + " ", sign(payload, now, secret), secret, 300, now), false);
+  assert.equal(verifyStripeSignature(payload, sign(payload, now - 301, secret), secret, 300, now), false);
+  assert.equal(verifyStripeSignature(payload, null, secret, 300, now), false);
+  assert.equal(verifyStripeSignature(payload, "t=abc,v1=zzz", secret, 300, now), false);
+  assert.equal(verifyStripeSignature(payload, sign(payload, now, secret), "", 300, now), false);
+  // A header with several v1 signatures passes when one matches.
+  const extra = `t=${now},v1=${"0".repeat(64)},v1=${createHmac("sha256", secret).update(`${now}.${payload}`).digest("hex")}`;
+  assert.equal(verifyStripeSignature(payload, extra, secret, 300, now), true);
+});
+
+test("subscriptionUpdateFrom maps Stripe status and plan metadata", () => {
+  const active = subscriptionUpdateFrom({
+    id: "sub_1",
+    customer: "cus_1",
+    status: "active",
+    metadata: { user_id: "user-1", plan: "pro" },
+    current_period_end: 1_800_000_000,
+  });
+  assert.deepEqual(active, {
+    plan: "pro",
+    status: "active",
+    subscriptionId: "sub_1",
+    customerId: "cus_1",
+    userId: "user-1",
+    currentPeriodEnd: new Date(1_800_000_000 * 1000).toISOString(),
+  });
+
+  const byPrice = subscriptionUpdateFrom({
+    id: "sub_2",
+    customer: { id: "cus_2" },
+    status: "trialing",
+    metadata: {},
+    items: { data: [{ price: { id: priceIdFor("studio") ?? "" }, current_period_end: 1_800_000_100 }] },
+  });
+  assert.equal(byPrice?.plan, "studio");
+  assert.equal(byPrice?.customerId, "cus_2");
+  assert.equal(byPrice?.currentPeriodEnd, new Date(1_800_000_100 * 1000).toISOString());
+
+  const pastDue = subscriptionUpdateFrom({
+    id: "sub_3",
+    customer: "cus_3",
+    status: "past_due",
+    metadata: { user_id: "user-3", plan: "studio" },
+  });
+  assert.equal(pastDue?.plan, "studio");
+
+  const canceled = subscriptionUpdateFrom(
+    {
+      id: "sub_4",
+      customer: "cus_4",
+      status: "active",
+      metadata: { user_id: "user-4", plan: "pro" },
+    },
+    true,
+  );
+  assert.equal(canceled?.plan, "free");
+  assert.equal(canceled?.status, "canceled");
+
+  const unpaid = subscriptionUpdateFrom({
+    id: "sub_5",
+    customer: "cus_5",
+    status: "unpaid",
+    metadata: { user_id: "user-5", plan: "pro" },
+  });
+  assert.equal(unpaid?.plan, "free");
+
+  // Unknown plan and no price match falls to Free, and keeps the user id for lookup.
+  const unknown = subscriptionUpdateFrom({
+    id: "sub_6",
+    customer: "cus_6",
+    status: "active",
+    metadata: { user_id: "user-6" },
+  });
+  assert.equal(unknown?.plan, "free");
+  assert.equal(unknown?.userId, "user-6");
+
+  // The price wins over old metadata, so a plan change in the Stripe portal moves the user to the new plan.
+  const switched = subscriptionUpdateFrom({
+    id: "sub_7",
+    customer: "cus_7",
+    status: "active",
+    metadata: { user_id: "user-7", plan: "pro" },
+    items: { data: [{ price: { id: priceIdFor("studio") ?? "" } }] },
+  });
+  assert.equal(switched?.plan, "studio");
+
+  // With no matching price, metadata still names the plan.
+  const metadataOnly = subscriptionUpdateFrom({
+    id: "sub_8",
+    customer: "cus_8",
+    status: "active",
+    metadata: { user_id: "user-8", plan: "pro" },
+  });
+  assert.equal(metadataOnly?.plan, "pro");
+});

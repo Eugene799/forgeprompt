@@ -237,6 +237,9 @@ before(async () => {
       VIDEOGEN_IMAGE_POLL_MS: "5",
       VIDEOGEN_VIDEO_POLL_MS: "5",
       IMAGE_TIMEOUT_MS: "5000",
+      // Billing stays off in tests; the webhook secret lets the signature guard run.
+      STRIPE_SECRET_KEY: "",
+      STRIPE_WEBHOOK_SECRET: "test-webhook-secret",
     },
     stdio: ["ignore", "pipe", "pipe"],
     detached: process.platform !== "win32",
@@ -380,6 +383,12 @@ test("project creation and access guards", { timeout: 90_000 }, async (t) => {
     });
     assert.equal(urlPrompt.status, 401);
     assert.equal(urlPrompt.body.error, "Not signed in.");
+    assert.equal((await anonymous.request("/api/billing")).status, 401);
+    assert.equal(
+      (await anonymous.request("/api/billing/checkout", { method: "POST", body: { plan: "pro" } })).status,
+      401,
+    );
+    assert.equal((await anonymous.request("/api/billing/portal", { method: "POST" })).status, 401);
   });
 
   const ownerSession = new Session();
@@ -1211,6 +1220,115 @@ test("password reset, profile update, and account deletion", { timeout: 90_000 }
       authTestUser = null;
     }
   });
+});
+
+test("usage limits stop extra blueprint and frame generation", { timeout: 120_000 }, async (t) => {
+  const session = new Session();
+  const suffix = `${Date.now()}-${randomUUID().slice(0, 8)}`;
+  const password = `Pf-${randomUUID()}`;
+  const idea = "A paper boat crosses a quiet pond at sunrise.";
+  const projectIds: string[] = [];
+
+  try {
+    const signup = await session.request("/api/auth/signup", {
+      method: "POST",
+      body: { name: "Limit Tester", email: `pf-api-limit-${suffix}@example.com`, password },
+    });
+    assert.equal(signup.status, 200, JSON.stringify(signup.body));
+    assert.ok(session.hasAuthCookie(), "signup sets the Supabase Auth session cookie");
+
+    // A fresh user starts on the Free plan with nothing used.
+    const initial = await session.request("/api/billing");
+    assert.equal(initial.status, 200, JSON.stringify(initial.body));
+    assert.equal(initial.body.plan, "free");
+    assert.equal(initial.body.planName, "Free");
+    assert.deepEqual(initial.body.usage.blueprint, { used: 0, limit: 5 });
+    assert.deepEqual(initial.body.usage.frame, { used: 0, limit: 5 });
+    assert.equal(initial.body.billingEnabled, false);
+    assert.deepEqual(
+      (initial.body.plans as Array<{ id: string }>).map((p) => p.id),
+      ["pro", "studio"],
+    );
+
+    // Without STRIPE_SECRET_KEY, checkout and the portal explain that billing is off.
+    const checkoutOff = await session.request("/api/billing/checkout", {
+      method: "POST",
+      body: { plan: "pro" },
+    });
+    assert.equal(checkoutOff.status, 503, JSON.stringify(checkoutOff.body));
+    assert.match(checkoutOff.body.error, /Billing is not set up yet/);
+    const badPlan = await session.request("/api/billing/checkout", { method: "POST", body: { plan: "free" } });
+    assert.equal(badPlan.status, 400);
+    const portalOff = await session.request("/api/billing/portal", { method: "POST" });
+    assert.equal(portalOff.status, 503, JSON.stringify(portalOff.body));
+
+    // The webhook rejects requests without a valid Stripe signature.
+    const unsigned = await session.request("/api/billing/webhook", { method: "POST", body: { type: "x" } });
+    assert.equal(unsigned.status, 400);
+    const fakeSigned = await fetch(`${baseUrl}/api/billing/webhook`, {
+      method: "POST",
+      headers: { "stripe-signature": `t=${Math.floor(Date.now() / 1000)},v1=${randomUUID().replace(/-/g, "").padEnd(64, "0")}` },
+      body: JSON.stringify({ type: "customer.subscription.deleted" }),
+    });
+    assert.equal(fakeSigned.status, 400);
+
+    // Five blueprint generations are allowed; the sixth is blocked.
+    let firstProjectId = "";
+    let firstSceneId = "";
+    for (let i = 0; i < 5; i++) {
+      const created = await session.request("/api/projects", {
+        method: "POST",
+        body: { idea, contentType: "short-form", format: "15s", sceneCount: 1, durationSec: 15 },
+      });
+      assert.equal(created.status, 201, `project ${i + 1}: ${JSON.stringify(created.body)}`);
+      const project = created.body.project;
+      projectIds.push(project.id);
+      if (i === 0) {
+        firstProjectId = project.id;
+        firstSceneId = project.blueprint.scenes[0].id;
+      }
+    }
+    const sixth = await session.request("/api/projects", {
+      method: "POST",
+      body: { idea, contentType: "short-form", format: "15s", sceneCount: 1, durationSec: 15 },
+    });
+    assert.equal(sixth.status, 403, JSON.stringify(sixth.body));
+    assert.equal(sixth.body.code, "usage_limit");
+    assert.match(sixth.body.error, /5 blueprint generations/);
+
+    // A full blueprint rewrite also counts toward the same limit.
+    const rewrite = await session.request(`/api/projects/${firstProjectId}/generate`, {
+      method: "POST",
+      body: { action: "full" },
+    });
+    assert.equal(rewrite.status, 403, JSON.stringify(rewrite.body));
+    assert.equal(rewrite.body.code, "usage_limit");
+
+    // Five key frames are allowed; the sixth is blocked. Failed provider calls give their unit back.
+    for (let i = 0; i < 5; i++) {
+      const frame = await session.request(`/api/projects/${firstProjectId}/frames`, {
+        method: "POST",
+        body: { sceneId: firstSceneId },
+      });
+      assert.equal(frame.status, 200, `frame ${i + 1}: ${JSON.stringify(frame.body)}`);
+    }
+    const sixthFrame = await session.request(`/api/projects/${firstProjectId}/frames`, {
+      method: "POST",
+      body: { sceneId: firstSceneId },
+    });
+    assert.equal(sixthFrame.status, 403, JSON.stringify(sixthFrame.body));
+    assert.equal(sixthFrame.body.code, "usage_limit");
+    assert.match(sixthFrame.body.error, /5 key frame generations/);
+
+    const after = await session.request("/api/billing");
+    assert.equal(after.status, 200, JSON.stringify(after.body));
+    assert.deepEqual(after.body.usage.blueprint, { used: 5, limit: 5 });
+    assert.deepEqual(after.body.usage.frame, { used: 5, limit: 5 });
+  } finally {
+    for (const id of projectIds) {
+      await session.request(`/api/projects/${id}`, { method: "DELETE" });
+    }
+  }
 });
 
 test("google sign-in route returns a Supabase Google authorize URL", { timeout: 30_000 }, async () => {

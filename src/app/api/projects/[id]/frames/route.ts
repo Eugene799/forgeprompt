@@ -6,6 +6,8 @@ import { listFrames, saveFrame } from "@/lib/frames";
 import { generateFrameImage, imageProviderInfo, ImageProviderError, IMAGE_PROVIDER_NAME, CLOUDFLARE_IMAGE_PROVIDER_NAME } from "@/lib/image";
 import { uid } from "@/lib/format";
 import type { SceneFrame } from "@/lib/types";
+import { consumeUsage, refundUsage } from "@/lib/usage";
+import { usageLimitMessage } from "@/lib/plans";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const user = await getCurrentUser();
@@ -41,7 +43,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!body) return NextResponse.json({ error: "Invalid request." }, { status: 400 });
   const sceneId = stringField(body, "sceneId").trim();
   if (!sceneId) return NextResponse.json({ error: "Scene ID is required." }, { status: 400 });
-
   const scene = project.blueprint.scenes.find((s) => s.id === sceneId);
   if (!scene) return NextResponse.json({ error: "Scene not found." }, { status: 404 });
   const imagePrompt = scene.imagePrompt.trim();
@@ -52,10 +53,25 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     );
   }
 
-  let generated;
+  const used = await consumeUsage("frame");
+  if (!used.allowed) {
+    return NextResponse.json(
+      { error: usageLimitMessage("frame", used.limit), code: "usage_limit" },
+      { status: 403 },
+    );
+  }
+
+  let generated: {
+    bytes: Uint8Array;
+    mimeType: string;
+    model: string;
+    provider: string;
+  };
   try {
     generated = await generateFrameImage({ prompt: imagePrompt, aspectRatio: project.aspectRatio });
   } catch (err) {
+    // No image was made, so the reserved key frame goes back.
+    await refundUsage("frame");
     if (err instanceof ImageProviderError) {
       console.warn(`Image provider (${err.provider}) failed during frame generation: ${err.code}`);
       return NextResponse.json({ error: err.message, code: err.code }, { status: err.httpStatus });
@@ -77,8 +93,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     });
   } catch (err) {
     console.error("Frame save failed", err);
+    const madeBy = generated.provider === "cloudflare" ? CLOUDFLARE_IMAGE_PROVIDER_NAME : IMAGE_PROVIDER_NAME;
     return NextResponse.json(
-      { error: `${generated?.provider === "cloudflare" ? CLOUDFLARE_IMAGE_PROVIDER_NAME : IMAGE_PROVIDER_NAME} made the image, but it could not be saved to your project. Please try again.` },
+      { error: `${madeBy} made the image, but it could not be saved to your project. Please try again.` },
       { status: 500 },
     );
   }
