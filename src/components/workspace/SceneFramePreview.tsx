@@ -123,6 +123,15 @@ export default function SceneFramePreview({
           {generating ? "Working…" : "📷 Stock photo"}
         </button>
       </div>
+      {frame && !broken && (
+        <a
+          href={`${frame.url}?download=1`}
+          className="text-[11px] text-slate-400 underline hover:text-white sm:text-right"
+          title="Download this key frame image"
+        >
+          ⬇ Save image
+        </a>
+      )}
       {frame?.credit && (
         <p className="text-[10px] leading-snug text-slate-500 sm:max-w-52 sm:text-right">{frame.credit}</p>
       )}
