@@ -7,9 +7,11 @@ import {
   buildFullSrt,
   buildJson,
   buildMarkdown,
+  buildMediaZip,
   buildPromptFile,
   buildSceneSrt,
   buildShotListCsv,
+  mediaExtension,
   sceneFileBase,
 } from "../src/lib/export.ts";
 import { createZip } from "../src/lib/zip.ts";
@@ -115,7 +117,7 @@ function parseCsv(text: string): string[][] {
   return rows;
 }
 
-function readZip(bytes: Uint8Array): Array<{ name: string; data: string }> {
+function readZipRaw(bytes: Uint8Array): Array<{ name: string; data: Uint8Array }> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocd = bytes.length - 22;
   while (eocd >= 0 && view.getUint32(eocd, true) !== 0x06054b50) eocd -= 1;
@@ -125,9 +127,8 @@ function readZip(bytes: Uint8Array): Array<{ name: string; data: string }> {
   const centralSize = view.getUint32(eocd + 12, true);
   assert.ok(centralOffset + centralSize <= eocd, "central directory sits before the end record");
 
-  // Keep the UTF-8 BOM in file data so parsed entries match the source strings exactly.
-  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-  const entries: Array<{ name: string; data: string }> = [];
+  const decoder = new TextDecoder("utf-8");
+  const entries: Array<{ name: string; data: Uint8Array }> = [];
   let offset = centralOffset;
   for (let i = 0; i < count; i++) {
     assert.equal(view.getUint32(offset, true), 0x02014b50, "central directory entry signature");
@@ -149,10 +150,16 @@ function readZip(bytes: Uint8Array): Array<{ name: string; data: string }> {
     const dataStart = localOffset + 30 + localNameLen + localExtraLen;
     const data = bytes.subarray(dataStart, dataStart + size);
     assert.equal(crc32(data), crc, `CRC-32 matches for ${name}`);
-    entries.push({ name, data: decoder.decode(data) });
+    entries.push({ name, data });
     offset += 46 + nameLen + extraLen + commentLen;
   }
   return entries;
+}
+
+function readZip(bytes: Uint8Array): Array<{ name: string; data: string }> {
+  // Keep the UTF-8 BOM in file data so parsed entries match the source strings exactly.
+  const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+  return readZipRaw(bytes).map((entry) => ({ name: entry.name, data: decoder.decode(entry.data) }));
 }
 
 function timestampToMs(timestamp: string): number {
@@ -483,9 +490,132 @@ test("buildExportPackZip packs every export pack file", () => {
     scene({ id: "scn_2", title: "Close", durationSec: 12, narration: "The town is safe." }),
   ]);
   const files = buildExportPackFiles(p);
-  const zip = buildExportPackZip(p, new Date("2026-12-25T12:00:00Z"));
+  const zip = buildExportPackZip(p, {}, new Date("2026-12-25T12:00:00Z"));
   assert.ok(zip instanceof Uint8Array);
   assert.deepEqual(readZip(zip), files);
+});
+
+test("buildExportPackFiles adds saved frames and clips by scene and skips scenes without them", () => {
+  const p = project([
+    scene(),
+    scene({ id: "scn_2", title: "Close", durationSec: 12, narration: "The town is safe." }),
+    scene({ id: "scn_3", title: "No Media", durationSec: 4, narration: "" }),
+  ]);
+  const frameBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+  const clipBytes = new Uint8Array([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
+  const files = buildExportPackFiles(p, {
+    frames: {
+      scn_1: { bytes: frameBytes, mimeType: "image/png" },
+      scn_2: { bytes: new Uint8Array([0xff, 0xd8]), mimeType: "image/jpeg" },
+      scn_missing: { bytes: new Uint8Array([1]), mimeType: "image/png" },
+    },
+    clips: {
+      scn_1: { bytes: clipBytes, mimeType: "video/mp4" },
+      scn_2: { bytes: new Uint8Array([0x1a, 0x45]), mimeType: "video/webm" },
+    },
+  });
+  assert.deepEqual(
+    files.map((file) => file.name),
+    [
+      "prompts/01-hook.txt",
+      "prompts/02-close.txt",
+      "prompts/03-no-media.txt",
+      "frames/01-hook.png",
+      "frames/02-close.jpg",
+      "clips/01-hook.mp4",
+      "clips/02-close.webm",
+      "shot-list.csv",
+      "captions/01-hook.srt",
+      "captions/02-close.srt",
+      "captions/full.srt",
+    ],
+  );
+  assert.deepEqual(files[3].data, frameBytes);
+  assert.deepEqual(files[5].data, clipBytes);
+  assert.equal(
+    files.some((file) => file.name.includes("no-media") && !file.name.startsWith("prompts/")),
+    false,
+    "the scene with no frame or clip has no media file",
+  );
+  // A clip without a frame, or a frame without a clip, is packed on its own.
+  const partial = buildExportPackFiles(p, {
+    clips: { scn_3: { bytes: clipBytes, mimeType: "video/mp4" } },
+  });
+  assert.deepEqual(
+    partial.map((file) => file.name).filter((name) => name.startsWith("frames/") || name.startsWith("clips/")),
+    ["clips/03-no-media.mp4"],
+  );
+});
+
+test("buildExportPackZip stores saved media bytes unchanged", () => {
+  const p = project([scene()]);
+  const frameBytes = new Uint8Array(256).map((_, index) => index);
+  const clipBytes = new Uint8Array([0, 1, 2, 250, 251, 252, 253, 254, 255]);
+  const zip = buildExportPackZip(
+    p,
+    {
+      frames: { scn_1: { bytes: frameBytes, mimeType: "image/webp" } },
+      clips: { scn_1: { bytes: clipBytes, mimeType: "video/webm" } },
+    },
+    new Date("2026-12-25T12:00:00Z"),
+  );
+  const entries = readZipRaw(zip);
+  const frame = entries.find((entry) => entry.name === "frames/01-hook.webp");
+  const clip = entries.find((entry) => entry.name === "clips/01-hook.webm");
+  assert.ok(frame && clip);
+  assert.deepEqual(frame.data, frameBytes);
+  assert.deepEqual(clip.data, clipBytes);
+  const plain = buildExportPackZip(project([scene()]), {}, new Date("2026-12-25T12:00:00Z"));
+  assert.equal(
+    readZipRaw(plain).some((entry) => entry.name.startsWith("frames/") || entry.name.startsWith("clips/")),
+    false,
+    "a project with no saved media has no media folder",
+  );
+});
+
+test("buildMediaZip packs only the requested media kind, in scene order", () => {
+  const p = project([
+    scene(),
+    scene({ id: "scn_2", title: "Close", durationSec: 12, narration: "The town is safe." }),
+    scene({ id: "scn_3", title: "No Frame", durationSec: 5, narration: "" }),
+  ]);
+  const frame1 = new Uint8Array([1, 2, 3]);
+  const frame2 = new Uint8Array([4, 5]);
+  const clip1 = new Uint8Array([9, 8, 7, 6]);
+  const media = {
+    frames: {
+      scn_1: { bytes: frame1, mimeType: "image/png" },
+      scn_2: { bytes: frame2, mimeType: "image/webp" },
+    },
+    clips: { scn_1: { bytes: clip1, mimeType: "video/mp4" } },
+  };
+  const framesZip = readZipRaw(buildMediaZip(p, "frames", media, new Date("2026-12-25T12:00:00Z")));
+  assert.deepEqual(
+    framesZip.map((entry) => entry.name),
+    ["frames/01-hook.png", "frames/02-close.webp"],
+  );
+  assert.deepEqual(framesZip[0].data, frame1);
+  assert.deepEqual(framesZip[1].data, frame2);
+
+  const clipsZip = readZipRaw(buildMediaZip(p, "clips", media, new Date("2026-12-25T12:00:00Z")));
+  assert.deepEqual(
+    clipsZip.map((entry) => entry.name),
+    ["clips/01-hook.mp4"],
+  );
+  assert.deepEqual(clipsZip[0].data, clip1);
+
+  // No saved media of that kind gives an empty archive, not an error.
+  assert.equal(buildMediaZip(p, "clips", {}, new Date("2026-12-25T12:00:00Z")).length, 22);
+});
+
+test("mediaExtension picks the file extension from the MIME type", () => {
+  assert.equal(mediaExtension("frame", "image/png"), "png");
+  assert.equal(mediaExtension("frame", "image/webp"), "webp");
+  assert.equal(mediaExtension("frame", "image/jpeg"), "jpg");
+  assert.equal(mediaExtension("frame", ""), "jpg");
+  assert.equal(mediaExtension("clip", "video/webm"), "webm");
+  assert.equal(mediaExtension("clip", "video/mp4"), "mp4");
+  assert.equal(mediaExtension("clip", ""), "mp4");
 });
 
 test("Markdown and JSON export keep working", () => {

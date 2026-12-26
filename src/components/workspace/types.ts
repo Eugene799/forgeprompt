@@ -1,4 +1,6 @@
 import type { Blueprint, Project, ProjectSettings, ProjectVersionSummary, SceneClip, SceneFrame } from "@/lib/types";
+import type { UsageSummary } from "@/lib/usage-client";
+import type { ClipQuality } from "@/lib/clip-quality";
 
 export interface GeneratePayload {
   action: "full" | "scene-prompts";
@@ -13,8 +15,17 @@ export type BusyState =
   | { type: "scene"; sceneId: string; prompt: "image" | "video" | "both" }
   | { type: "frame"; sceneId: string }
   | { type: "clip"; sceneId: string }
+  | { type: "bulk-frames"; sceneId: string | null }
+  | { type: "bulk-clips"; sceneId: string | null }
   | { type: "restore"; versionId: string | null }
   | null;
+
+/** Progress of a Generate all run: how many items are done, how many in total, and whether Stop was pressed. */
+export interface BulkProgress {
+  done: number;
+  total: number;
+  stopping: boolean;
+}
 
 export type RebuildTarget = "all" | "image" | "video";
 
@@ -29,6 +40,14 @@ export interface PanelProps {
   updateBlueprint: (updater: (bp: Blueprint) => Blueprint, immediate?: boolean) => void;
   callGenerate: (payload: GeneratePayload) => Promise<boolean>;
   busy: BusyState;
+  /** Plan and monthly usage for the note next to the Generate buttons. */
+  usage: UsageSummary | null;
+}
+
+/** Export panel: the project, plus the saved storyboard media to add to the pack. */
+export interface ExportPanelProps extends PanelProps {
+  frames: SceneFrame[] | null;
+  clips: SceneClip[] | null;
 }
 
 export interface HistoryPanelProps extends PanelProps {
@@ -67,13 +86,18 @@ export interface StoryboardPanelProps extends PanelProps {
   frames: SceneFrame[] | null;
   framesError: string;
   frameProvider: FrameProviderInfo | null;
-  frameProgress: { done: number; total: number } | null;
+  frameProgress: BulkProgress | null;
   refreshFrames: () => Promise<void>;
   generateFrame: (sceneId: string, source?: MediaSource) => Promise<boolean>;
   generateMissingFrames: () => Promise<void>;
+  generateAllFrames: (sceneIds: string[]) => Promise<void>;
+  stopFrames: () => void;
   clips: SceneClip[] | null;
   clipsError: string;
   clipProvider: ClipProviderInfo | null;
+  clipProgress: BulkProgress | null;
   refreshClips: () => Promise<void>;
-  generateClip: (sceneId: string, source?: MediaSource) => Promise<boolean>;
+  generateClip: (sceneId: string, source?: MediaSource, quality?: ClipQuality) => Promise<boolean>;
+  generateAllClips: (sceneIds: string[], quality?: ClipQuality) => Promise<void>;
+  stopClips: () => void;
 }

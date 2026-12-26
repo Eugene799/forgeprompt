@@ -143,6 +143,22 @@ export interface SceneFrame {
   createdAt: string;
 }
 
+/** Background clip generation job states. */
+export type ClipJobStatus = "queued" | "running" | "succeeded" | "failed";
+
+/** One background clip generation job for a scene, used for status polling. */
+export interface ClipJob {
+  id: string;
+  sceneId: string;
+  status: ClipJobStatus;
+  /** Safe error message when the job failed. Empty for other states. */
+  error: string;
+  /** Saved clip id when the job succeeded. Empty for other states. */
+  clipId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** One generated image-to-video clip for a scene, stored in Supabase Storage. */
 export interface SceneClip {
   id: string;

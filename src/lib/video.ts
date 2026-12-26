@@ -5,6 +5,7 @@ import {
   executionDownloadUrl,
   executionErrorMessage,
   hasPolicyWords,
+  isVideogenQuality,
   mapVideoGenHttpError,
   mp4VideoDimensions,
   resolutionLabel,
@@ -15,6 +16,7 @@ import {
   videogenQuality,
   videogenTimeoutMs,
   type VideoGenErrorBody,
+  type VideoGenQuality,
   type VideoGenExecution,
   type VideoGenFailureCode,
   type VideoGenFileInfo,
@@ -181,6 +183,8 @@ export interface VideoClipInput {
   prompt: string;
   durationSec: number;
   aspectRatio?: string;
+  /** Quality tier for this clip. Falls back to VIDEOGEN_VIDEO_QUALITY when omitted. */
+  quality?: VideoGenQuality;
 }
 
 export interface VideoClipResult {
@@ -231,7 +235,10 @@ export async function generateVideoClip(input: VideoClipInput): Promise<VideoCli
   }
 
   const base = videogenBaseUrl();
-  const quality = videogenQuality("VIDEOGEN_VIDEO_QUALITY");
+  const quality =
+    input.quality && isVideogenQuality(input.quality)
+      ? input.quality
+      : videogenQuality("VIDEOGEN_VIDEO_QUALITY");
   const model = `videogen:${quality.toLowerCase()}`;
   const durationSec = clipDurationForScene(input.durationSec);
   const controller = new AbortController();

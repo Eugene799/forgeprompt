@@ -95,6 +95,28 @@ alter table public.project_clips add column if not exists credit text not null d
 create index if not exists project_clips_project_id_created_at_idx
   on public.project_clips (project_id, created_at desc);
 
+-- Background clip generation jobs. A job row lets the page poll progress after
+-- a refresh, and lets a failed or stale job refund the reserved clip usage once.
+create table if not exists public.clip_jobs (
+  id text primary key,
+  project_id text not null references public.projects (id) on delete cascade,
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  scene_id text not null,
+  status text not null default 'queued' check (status in ('queued', 'running', 'succeeded', 'failed')),
+  error text not null default '',
+  clip_id text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  finished_at timestamptz
+);
+
+create index if not exists clip_jobs_project_id_created_at_idx
+  on public.clip_jobs (project_id, created_at desc);
+
+-- One active clip job per project at a time (the Storyboard UI makes one clip at a time).
+create unique index if not exists clip_jobs_active_project_idx
+  on public.clip_jobs (project_id) where status in ('queued', 'running');
+
 -- Short-lived request counters for shared rate limits. Expired rows are removed
 -- by public.consume_rate_limit() on each call.
 create table if not exists public.rate_limits (
@@ -130,6 +152,11 @@ create trigger profiles_set_updated_at
 drop trigger if exists projects_set_updated_at on public.projects;
 create trigger projects_set_updated_at
   before update on public.projects
+  for each row execute function public.set_updated_at();
+
+drop trigger if exists clip_jobs_set_updated_at on public.clip_jobs;
+create trigger clip_jobs_set_updated_at
+  before update on public.clip_jobs
   for each row execute function public.set_updated_at();
 
 -- Create a profile row for each new Auth user. The display name comes from the
@@ -219,12 +246,14 @@ revoke all on table public.projects from anon, authenticated;
 revoke all on table public.project_versions from anon, authenticated;
 revoke all on table public.project_frames from anon, authenticated;
 revoke all on table public.project_clips from anon, authenticated;
+revoke all on table public.clip_jobs from anon, authenticated;
 revoke all on table public.rate_limits from anon, authenticated;
 grant select, insert, update on table public.profiles to authenticated;
 grant select, insert, update, delete on table public.projects to authenticated;
 grant select, insert, delete on table public.project_versions to authenticated;
 grant select, insert, update, delete on table public.project_frames to authenticated;
 grant select, insert, update, delete on table public.project_clips to authenticated;
+grant select, insert, update, delete on table public.clip_jobs to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Row-level security
@@ -235,6 +264,7 @@ alter table public.projects enable row level security;
 alter table public.project_versions enable row level security;
 alter table public.project_frames enable row level security;
 alter table public.project_clips enable row level security;
+alter table public.clip_jobs enable row level security;
 alter table public.rate_limits enable row level security;
 
 -- Profiles: a user can read, create, and update only their own profile row.
@@ -432,6 +462,62 @@ create policy "Users can delete clips of their own projects"
     )
   );
 
+-- Clip jobs: a user can read, create, update, and delete jobs only for their own projects.
+drop policy if exists "Users can read clip jobs of their own projects" on public.clip_jobs;
+create policy "Users can read clip jobs of their own projects"
+  on public.clip_jobs for select
+  to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and exists (
+      select 1 from public.projects p
+      where p.id = project_id and p.user_id = (select auth.uid())
+    )
+  );
+
+drop policy if exists "Users can create clip jobs for their own projects" on public.clip_jobs;
+create policy "Users can create clip jobs for their own projects"
+  on public.clip_jobs for insert
+  to authenticated
+  with check (
+    (select auth.uid()) = user_id
+    and exists (
+      select 1 from public.projects p
+      where p.id = project_id and p.user_id = (select auth.uid())
+    )
+  );
+
+drop policy if exists "Users can update clip jobs of their own projects" on public.clip_jobs;
+create policy "Users can update clip jobs of their own projects"
+  on public.clip_jobs for update
+  to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and exists (
+      select 1 from public.projects p
+      where p.id = project_id and p.user_id = (select auth.uid())
+    )
+  )
+  with check (
+    (select auth.uid()) = user_id
+    and exists (
+      select 1 from public.projects p
+      where p.id = project_id and p.user_id = (select auth.uid())
+    )
+  );
+
+drop policy if exists "Users can delete clip jobs of their own projects" on public.clip_jobs;
+create policy "Users can delete clip jobs of their own projects"
+  on public.clip_jobs for delete
+  to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and exists (
+      select 1 from public.projects p
+      where p.id = project_id and p.user_id = (select auth.uid())
+    )
+  );
+
 -- ---------------------------------------------------------------------------
 -- Storage: private buckets for storyboard frame images and video clips
 -- ---------------------------------------------------------------------------
@@ -564,8 +650,27 @@ create table if not exists public.user_plans (
   stripe_subscription_id text,
   subscription_status text not null default '',
   current_period_end timestamptz,
+  last_stripe_event_created bigint not null default 0,
+  last_stripe_event_id text not null default '',
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
+);
+
+-- Older installs may not have the Stripe event ordering columns yet.
+alter table public.user_plans add column if not exists last_stripe_event_created bigint not null default 0;
+alter table public.user_plans add column if not exists last_stripe_event_id text not null default '';
+
+create index if not exists user_plans_stripe_subscription_id_idx
+  on public.user_plans (stripe_subscription_id)
+  where stripe_subscription_id is not null;
+
+-- Every handled Stripe webhook event is saved once by id, so Stripe retries do not
+-- apply the same event twice.
+create table if not exists public.stripe_events (
+  id text primary key,
+  type text not null default '',
+  created bigint not null default 0,
+  processed_at timestamptz not null default now()
 );
 
 -- One counter row per user, feature, and UTC month.
@@ -607,6 +712,7 @@ declare
   v_limit integer := 0;
   v_period date := (date_trunc('month', now() at time zone 'utc'))::date;
   v_count integer;
+  v_attempt integer;
 begin
   if v_user is null or p_feature not in ('blueprint', 'frame', 'clip') then
     return query select false, 0, 0, v_period;
@@ -625,14 +731,25 @@ begin
     v_limit := 0;
   end if;
 
-  insert into public.usage_counters (user_id, feature, period_start, count)
-    values (v_user, p_feature, v_period, 0)
-    on conflict (user_id, feature, period_start) do nothing;
+  -- Make sure the row exists, then lock it. A concurrent first request can
+  -- insert the same row, so try twice before giving up with a safe "no".
+  for v_attempt in 1..2 loop
+    insert into public.usage_counters (user_id, feature, period_start, count)
+      values (v_user, p_feature, v_period, 0)
+      on conflict (user_id, feature, period_start) do nothing;
 
-  select uc.count into v_count
-    from public.usage_counters uc
-    where uc.user_id = v_user and uc.feature = p_feature and uc.period_start = v_period
-    for update;
+    select uc.count into v_count
+      from public.usage_counters uc
+      where uc.user_id = v_user and uc.feature = p_feature and uc.period_start = v_period
+      for update;
+
+    exit when v_count is not null;
+  end loop;
+
+  if v_count is null then
+    return query select false, 0, v_limit, v_period;
+    return;
+  end if;
 
   if v_count >= v_limit then
     return query select false, v_count, v_limit, v_period;
@@ -676,19 +793,103 @@ grant execute on function public.consume_usage(text) to authenticated;
 revoke all on function public.refund_usage(text) from public, anon, authenticated;
 grant execute on function public.refund_usage(text) to authenticated;
 
+-- Applies one Stripe webhook event to user_plans in one transaction.
+-- - A repeated event id returns duplicate = true and changes nothing.
+-- - An event older than the newest applied event returns reason = 'stale'.
+-- - An event from another subscription cannot change an active paid plan.
+create or replace function public.apply_stripe_event(
+  p_event_id text,
+  p_event_type text,
+  p_event_created bigint,
+  p_user_id uuid,
+  p_plan text,
+  p_status text,
+  p_subscription_id text,
+  p_customer_id text,
+  p_period_end timestamptz
+)
+returns table (applied boolean, duplicate boolean, reason text)
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_inserted text;
+  v_row public.user_plans%rowtype;
+  v_created bigint := coalesce(p_event_created, 0);
+  v_event_id text := coalesce(p_event_id, '');
+  v_subscription text := coalesce(p_subscription_id, '');
+begin
+  if v_event_id = '' then
+    return query select false, false, 'no_event';
+    return;
+  end if;
+
+  insert into public.stripe_events (id, type, created)
+    values (v_event_id, coalesce(p_event_type, ''), v_created)
+    on conflict (id) do nothing
+    returning id into v_inserted;
+  if v_inserted is null then
+    return query select false, true, 'duplicate';
+    return;
+  end if;
+
+  if p_user_id is null then
+    return query select false, false, 'ignored';
+    return;
+  end if;
+
+  insert into public.user_plans (user_id) values (p_user_id)
+    on conflict (user_id) do nothing;
+  select * into v_row from public.user_plans where user_id = p_user_id for update;
+
+  if v_row.last_stripe_event_created > v_created
+     or (v_row.last_stripe_event_created = v_created and v_row.last_stripe_event_id >= v_event_id) then
+    return query select false, false, 'stale';
+    return;
+  end if;
+
+  if v_row.plan in ('pro', 'studio')
+     and coalesce(v_row.stripe_subscription_id, '') <> ''
+     and v_subscription <> ''
+     and v_row.stripe_subscription_id <> v_subscription then
+    return query select false, false, 'other_subscription';
+    return;
+  end if;
+
+  update public.user_plans
+    set plan = coalesce(p_plan, v_row.plan),
+        subscription_status = coalesce(p_status, v_row.subscription_status),
+        stripe_subscription_id = case when v_subscription <> '' then v_subscription else v_row.stripe_subscription_id end,
+        stripe_customer_id = coalesce(nullif(p_customer_id, ''), v_row.stripe_customer_id),
+        current_period_end = coalesce(p_period_end, v_row.current_period_end),
+        last_stripe_event_created = v_created,
+        last_stripe_event_id = v_event_id
+    where user_id = p_user_id;
+
+  return query select true, false, 'applied';
+end;
+$$;
+
+revoke all on function public.apply_stripe_event(text, text, bigint, uuid, text, text, text, text, timestamptz) from public, anon, authenticated;
+grant execute on function public.apply_stripe_event(text, text, bigint, uuid, text, text, text, text, timestamptz) to service_role;
+
 revoke all on table public.plan_limits from anon, authenticated;
 revoke all on table public.user_plans from anon, authenticated;
 revoke all on table public.usage_counters from anon, authenticated;
+revoke all on table public.stripe_events from anon, authenticated;
 grant select on table public.plan_limits to authenticated;
 grant select on table public.user_plans to authenticated;
 grant select on table public.usage_counters to authenticated;
 grant all on table public.plan_limits to service_role;
 grant all on table public.user_plans to service_role;
 grant all on table public.usage_counters to service_role;
+grant all on table public.stripe_events to service_role;
 
 alter table public.plan_limits enable row level security;
 alter table public.user_plans enable row level security;
 alter table public.usage_counters enable row level security;
+alter table public.stripe_events enable row level security;
 
 drop policy if exists "Signed-in users can read plan limits" on public.plan_limits;
 create policy "Signed-in users can read plan limits"

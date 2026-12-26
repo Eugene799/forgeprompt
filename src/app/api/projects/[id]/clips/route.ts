@@ -1,11 +1,15 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { readJsonObject, stringField } from "@/lib/request";
 import { getProject } from "@/lib/db";
 import { listClips, saveClip } from "@/lib/clips";
+import { createClipJob, getActiveClipJob, listActiveClipJobs, reapStaleClipJobs, runClipJob } from "@/lib/clip-jobs";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { createSupabaseUserClient } from "@/lib/supabase/user-client";
 import { downloadFrameImage, getFrameRowForScene } from "@/lib/frames";
 import { clipDurationForScene, clipPromptForScene } from "@/lib/clip-prompt";
-import { generateVideoClip, VideoProviderError, videoProviderInfo, VIDEO_PROVIDER_NAME } from "@/lib/video";
+import { videoProviderConfigured, videoProviderInfo, VIDEO_PROVIDER_NAME } from "@/lib/video";
+import { isVideogenQuality, type VideoGenQuality } from "@/lib/videogen";
 import { generateStockVideo, pexelsConfigured, pexelsProviderInfo, PEXELS_PROVIDER_NAME, StockProviderError, stockSearchQuery } from "@/lib/pexels";
 import { uid } from "@/lib/format";
 import type { SceneClip } from "@/lib/types";
@@ -23,8 +27,11 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   try {
     const project = await getProject(user.id, id);
     if (!project) return NextResponse.json({ error: "Project not found." }, { status: 404 });
+    // Mark lost jobs failed and refund them before listing what is still active.
+    await reapStaleClipJobs(user.id, id);
     const clips = await listClips(user.id, id);
-    return NextResponse.json({ clips, videoProvider: providerInfo() });
+    const jobs = await listActiveClipJobs(user.id, id);
+    return NextResponse.json({ clips, jobs, videoProvider: providerInfo() });
   } catch (err) {
     console.error("Clip list failed", err);
     return NextResponse.json({ error: "Could not load the storyboard clips. Please try again." }, { status: 500 });
@@ -67,6 +74,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 
   const durationSec = clipDurationForScene(scene.durationSec);
+
+  // The optional clip quality is chosen per clip. Invalid values are rejected before usage is reserved.
+  const rawQuality = stringField(body, "quality").trim().toUpperCase();
+  if (rawQuality && !isVideogenQuality(rawQuality)) {
+    return NextResponse.json(
+      { error: "Choose a clip quality: Low, Standard, High, or Max.", code: "bad_request" },
+      { status: 400 },
+    );
+  }
+  const quality: VideoGenQuality | undefined = isVideogenQuality(rawQuality) ? rawQuality : undefined;
 
   if (source === "stock") {
     if (!pexelsConfigured()) {
@@ -144,6 +161,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ clip: stockClip, clips: stockClips, videoProvider: providerInfo() });
   }
 
+  if (!videoProviderConfigured()) {
+    return NextResponse.json(
+      {
+        error: "Video clip generation is not set up yet. Add VIDEOGEN_API_KEY to your project secrets, then try again.",
+        code: "not_configured",
+      },
+      { status: 503 },
+    );
+  }
+
   let frame;
   let image;
   try {
@@ -166,6 +193,40 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     );
   }
 
+  // One clip job runs at a time per project. A repeated request for the same
+  // scene returns the active job instead of reserving usage twice.
+  let activeJob: Awaited<ReturnType<typeof getActiveClipJob>> = null;
+  try {
+    activeJob = await getActiveClipJob(user.id, id);
+  } catch (err) {
+    console.warn("Active clip job check failed", err);
+  }
+  if (activeJob) {
+    if (activeJob.sceneId === sceneId) {
+      return NextResponse.json({ job: activeJob, existing: true, videoProvider: providerInfo() }, { status: 202 });
+    }
+    return NextResponse.json(
+      {
+        error: "Another clip is still being generated. Wait for it to finish, then try again.",
+        code: "clip_job_active",
+        job: activeJob,
+      },
+      { status: 409 },
+    );
+  }
+
+  // The background job runs after the response, so it needs the user's access
+  // token to read and write rows with the same row-level security.
+  let accessToken = "";
+  try {
+    const supabase = await createSupabaseServerClient();
+    const { data: sessionData } = await supabase.auth.getSession();
+    accessToken = sessionData.session?.access_token ?? "";
+  } catch (err) {
+    console.warn("Clip job session read failed", err);
+  }
+  if (!accessToken) return NextResponse.json({ error: "Not signed in." }, { status: 401 });
+
   const used = await consumeUsage("clip");
   if (!used.allowed) {
     return NextResponse.json(
@@ -174,53 +235,43 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     );
   }
 
-  let generated;
+  let job;
   try {
-    generated = await generateVideoClip({
-      imageBytes: image.bytes,
-      imageMimeType: image.mimeType,
-      prompt,
-      durationSec,
-      aspectRatio: project.aspectRatio,
-    });
+    job = await createClipJob(user.id, id, sceneId);
   } catch (err) {
-    // No clip was made, so the reserved video clip goes back.
+    // No job was saved, so the reserved video clip goes back.
     await refundUsage("clip");
-    if (err instanceof VideoProviderError) {
-      console.warn(`Video provider (${err.provider}) failed during clip generation: ${err.code}`);
-      return NextResponse.json({ error: err.message, code: err.code }, { status: err.httpStatus });
+    try {
+      const existing = await getActiveClipJob(user.id, id);
+      if (existing && existing.sceneId === sceneId) {
+        return NextResponse.json({ job: existing, existing: true, videoProvider: providerInfo() }, { status: 202 });
+      }
+    } catch {
+      // Fall through to the generic error.
     }
-    console.error("Clip generation failed", err);
-    return NextResponse.json({ error: "Could not generate the clip. Please try again." }, { status: 500 });
+    console.error("Clip job create failed", err);
+    return NextResponse.json({ error: "Could not start the clip. Please try again." }, { status: 500 });
   }
 
-  let clip: SceneClip;
-  try {
-    clip = await saveClip(user.id, id, {
-      id: uid("clp"),
-      sceneId,
-      frameId: frame.id,
-      bytes: generated.bytes,
-      mimeType: generated.mimeType,
-      prompt,
-      aspectRatio: project.aspectRatio,
-      durationSec: generated.durationSec,
-      resolution: generated.resolution,
-      model: generated.model,
-    });
-  } catch (err) {
-    console.error("Clip save failed", err);
-    return NextResponse.json(
-      { error: `${VIDEO_PROVIDER_NAME} made the clip, but it could not be saved to your project. Please try again.` },
-      { status: 500 },
-    );
-  }
+  const jobClient = createSupabaseUserClient(accessToken);
+  const jobInput = {
+    client: jobClient,
+    jobId: job.id,
+    userId: user.id,
+    projectId: id,
+    sceneId,
+    frameId: frame.id,
+    prompt,
+    durationSec,
+    aspectRatio: project.aspectRatio,
+    imageBytes: image.bytes,
+    imageMimeType: image.mimeType,
+    quality,
+  };
+  // VideoGen can take minutes. Run the work after the response, and let the page poll the job.
+  after(async () => {
+    await runClipJob(jobInput);
+  });
 
-  let clips: SceneClip[] = [clip];
-  try {
-    clips = await listClips(user.id, id);
-  } catch (err) {
-    console.warn("Clip list after save failed", err);
-  }
-  return NextResponse.json({ clip, clips, videoProvider: providerInfo() });
+  return NextResponse.json({ job, videoProvider: providerInfo() }, { status: 202 });
 }

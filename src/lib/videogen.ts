@@ -79,9 +79,13 @@ export function videogenBaseUrl(): string {
   return ((process.env.VIDEOGEN_BASE_URL || "").trim() || VIDEOGEN_DEFAULT_BASE_URL).replace(/\/+$/, "");
 }
 
+export function isVideogenQuality(value: unknown): value is VideoGenQuality {
+  return typeof value === "string" && (VIDEOGEN_QUALITY_TIERS as readonly string[]).includes(value);
+}
+
 export function videogenQuality(envName: string): VideoGenQuality {
   const raw = (process.env[envName] || "").trim().toUpperCase();
-  return (VIDEOGEN_QUALITY_TIERS as readonly string[]).includes(raw) ? (raw as VideoGenQuality) : VIDEOGEN_DEFAULT_QUALITY;
+  return isVideogenQuality(raw) ? raw : VIDEOGEN_DEFAULT_QUALITY;
 }
 
 export function videogenPollMs(envName: string, fallback: number): number {

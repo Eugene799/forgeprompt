@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Blueprint, SceneFrame } from "@/lib/types";
-import type { BusyState, FrameProviderInfo, MediaSource } from "./types";
+import { notifyUsageChanged } from "@/lib/usage-client";
+import type { BulkProgress, BusyState, FrameProviderInfo, MediaSource } from "./types";
 
 export interface StoryboardFramesOptions {
   projectId: string;
@@ -18,10 +19,12 @@ export interface StoryboardFramesState {
   frames: SceneFrame[] | null;
   framesError: string;
   frameProvider: FrameProviderInfo | null;
-  frameProgress: { done: number; total: number } | null;
+  frameProgress: BulkProgress | null;
   refreshFrames: () => Promise<void>;
   generateFrame: (sceneId: string, source?: MediaSource) => Promise<boolean>;
   generateMissingFrames: () => Promise<void>;
+  generateAllFrames: (sceneIds: string[]) => Promise<void>;
+  stopFrames: () => void;
 }
 
 /**
@@ -40,7 +43,8 @@ export function useStoryboardFrames({
   const [frames, setFrames] = useState<SceneFrame[] | null>(null);
   const [framesError, setFramesError] = useState("");
   const [frameProvider, setFrameProvider] = useState<FrameProviderInfo | null>(null);
-  const [frameProgress, setFrameProgress] = useState<{ done: number; total: number } | null>(null);
+  const [frameProgress, setFrameProgress] = useState<BulkProgress | null>(null);
+  const stopRequested = useRef(false);
 
   useEffect(() => {
     void refreshFrames();
@@ -100,6 +104,8 @@ export function useStoryboardFrames({
       return { ok: true };
     } catch {
       return { ok: false, error: "Network error. Could not reach the server. Check your connection and try again." };
+    } finally {
+      notifyUsageChanged();
     }
   }
 
@@ -128,34 +134,82 @@ export function useStoryboardFrames({
     }
   }
 
+  /** Ask the current run to stop after the frame that is already being made. */
+  function stopFrames(): void {
+    stopRequested.current = true;
+    setFrameProgress((prev) => (prev ? { ...prev, stopping: true } : prev));
+  }
+
+  async function runFrames(sceneIds: string[], mode: "missing" | "all"): Promise<void> {
+    if (busy !== null || sceneIds.length === 0) return;
+    setGenError("");
+    setNotice(null);
+    stopRequested.current = false;
+    let done = 0;
+    setFrameProgress({ done: 0, total: sceneIds.length, stopping: false });
+    try {
+      for (let i = 0; i < sceneIds.length; i++) {
+        if (stopRequested.current) break;
+        setBusy({ type: "bulk-frames", sceneId: sceneIds[i] });
+        setFrameProgress({ done, total: sceneIds.length, stopping: stopRequested.current });
+        const result = await requestFrame(sceneIds[i]);
+        if (!result.ok) {
+          setGenError(result.error);
+          return;
+        }
+        done = i + 1;
+        setFrameProgress({ done, total: sceneIds.length, stopping: stopRequested.current });
+      }
+      if (stopRequested.current && done < sceneIds.length) {
+        setNotice({
+          text:
+            done === 0
+              ? "Stopped before the first key frame. No key frames were generated."
+              : `Stopped after ${done} of ${sceneIds.length} key frames. ${done} ${done === 1 ? "was" : "were"} saved with this project.`,
+          undo: false,
+        });
+      } else {
+        setNotice({
+          text: `${
+            mode === "missing"
+              ? `${done} missing key ${done === 1 ? "frame was" : "frames were"}`
+              : `${done} key ${done === 1 ? "frame was" : "frames were"}`
+          } generated and saved with this project.`,
+          undo: false,
+        });
+      }
+    } finally {
+      setBusy(null);
+      setFrameProgress(null);
+      stopRequested.current = false;
+    }
+  }
+
   async function generateMissingFrames(): Promise<void> {
     if (busy !== null || !blueprint || frames === null) return;
     const have = new Set(frames.map((frame) => frame.sceneId));
     const missing = blueprint.scenes.filter((scene) => !have.has(scene.id) && scene.imagePrompt.trim());
     if (missing.length === 0) return;
-    setGenError("");
-    setNotice(null);
-    setFrameProgress({ done: 0, total: missing.length });
-    try {
-      for (let i = 0; i < missing.length; i++) {
-        setBusy({ type: "frame", sceneId: missing[i].id });
-        setFrameProgress({ done: i, total: missing.length });
-        const result = await requestFrame(missing[i].id);
-        if (!result.ok) {
-          setGenError(result.error);
-          return;
-        }
-        setFrameProgress({ done: i + 1, total: missing.length });
-      }
-      setNotice({
-        text: `${missing.length} key ${missing.length === 1 ? "frame was" : "frames were"} generated and saved with this project.`,
-        undo: false,
-      });
-    } finally {
-      setBusy(null);
-      setFrameProgress(null);
-    }
+    await runFrames(
+      missing.map((scene) => scene.id),
+      "missing",
+    );
   }
 
-  return { frames, framesError, frameProvider, frameProgress, refreshFrames, generateFrame, generateMissingFrames };
+  async function generateAllFrames(sceneIds: string[]): Promise<void> {
+    if (busy !== null || sceneIds.length === 0) return;
+    await runFrames(sceneIds, "all");
+  }
+
+  return {
+    frames,
+    framesError,
+    frameProvider,
+    frameProgress,
+    refreshFrames,
+    generateFrame,
+    generateMissingFrames,
+    generateAllFrames,
+    stopFrames,
+  };
 }

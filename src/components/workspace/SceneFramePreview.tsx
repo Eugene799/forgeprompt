@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 import type { SceneFrame } from "@/lib/types";
+import type { UsageCount } from "@/lib/usage-client";
+import UsageHint from "@/components/UsageHint";
 
 /**
  * The storyboard key frame area for one scene: the saved image (or a clear
@@ -21,6 +23,7 @@ export default function SceneFramePreview({
   generating,
   busy,
   promptChanged,
+  usage,
   onGenerate,
   onGenerateStock,
 }: {
@@ -36,6 +39,7 @@ export default function SceneFramePreview({
   generating: boolean;
   busy: boolean;
   promptChanged: boolean;
+  usage?: UsageCount | null;
   onGenerate: () => void;
   onGenerateStock: () => void;
 }) {
@@ -123,6 +127,7 @@ export default function SceneFramePreview({
           {generating ? "Working…" : "📷 Stock photo"}
         </button>
       </div>
+      <UsageHint label="key frames" usage={usage} className="sm:justify-end sm:text-right" />
       {frame && !broken && (
         <a
           href={`${frame.url}?download=1`}

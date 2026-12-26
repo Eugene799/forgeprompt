@@ -10,6 +10,12 @@ import {
   videoProviderInfo,
 } from "../src/lib/video.ts";
 import type { Blueprint, ProjectSettings, Scene } from "../src/lib/types.ts";
+import {
+  CLIP_QUALITIES,
+  clipCreditEstimate,
+  clipQualityInfo,
+  isClipQuality,
+} from "../src/lib/clip-quality.ts";
 
 /**
  * Unit tests for the VideoGen image-to-video clip provider.
@@ -348,6 +354,38 @@ test("uploads the key frame, submits image-to-video, polls, and downloads the cl
     generateAudio: false,
   });
   assert.equal(fileAuth, "", "the API key is not sent to the video download host");
+});
+
+test("uses the chosen clip quality and falls back to the server setting", async () => {
+  process.env.VIDEOGEN_VIDEO_QUALITY = "LOW";
+  const fromEnv = await generateVideoClip(clipInput);
+  assert.equal(submitBody?.quality, "LOW");
+  assert.equal(fromEnv.model, "videogen:low");
+
+  const chosen = await generateVideoClip({ ...clipInput, quality: "HIGH" });
+  assert.equal(submitBody?.quality, "HIGH");
+  assert.equal(chosen.model, "videogen:high");
+});
+
+test("estimates VideoGen credits for each clip quality", () => {
+  assert.deepEqual(
+    CLIP_QUALITIES.map((tier) => [tier.value, tier.creditsPerSecond]),
+    [
+      ["LOW", 5],
+      ["STANDARD", 10],
+      ["HIGH", 50],
+      ["MAX", 100],
+    ],
+  );
+  assert.equal(clipCreditEstimate("LOW", 5), 25);
+  assert.equal(clipCreditEstimate("STANDARD", 5), 50);
+  assert.equal(clipCreditEstimate("HIGH", 5), 250);
+  assert.equal(clipCreditEstimate("MAX", 10), 1000);
+  assert.equal(clipQualityInfo("HIGH").label, "High");
+  assert.equal(clipQualityInfo("STANDARD").creditsPerSecond, 10);
+  assert.equal(isClipQuality("HIGH"), true);
+  assert.equal(isClipQuality("ULTRA"), false);
+  assert.equal(isClipQuality("high"), false);
 });
 
 test("reads the clip resolution from the MP4 when VideoGen returns no size", async () => {

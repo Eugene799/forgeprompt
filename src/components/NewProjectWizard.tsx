@@ -15,6 +15,8 @@ import {
   contentType,
 } from "@/lib/options";
 import { clamp, formatDuration } from "@/lib/format";
+import { useUsageSummary } from "@/lib/usage-client";
+import UsageHint from "@/components/UsageHint";
 
 const STEPS = ["What are you creating?", "Describe your idea", "Creative direction", "Production settings", "Generate blueprint"];
 
@@ -46,6 +48,7 @@ export default function NewProjectWizard() {
   const [error, setError] = useState("");
   const [limitReached, setLimitReached] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const { usage, refreshUsage } = useUsageSummary();
 
   const fmt = useMemo(() => ct.formats.find((f) => f.value === formatVal) ?? ct.formats[0], [ct, formatVal]);
   // Every scene needs at least one second, so the total duration caps the scene count.
@@ -137,6 +140,8 @@ export default function NewProjectWizard() {
     } catch {
       setError("Network error. Please try again.");
       setGenerating(false);
+    } finally {
+      void refreshUsage();
     }
   }
 
@@ -439,9 +444,12 @@ export default function NewProjectWizard() {
                 <dd className="leading-relaxed text-slate-200">{idea}</dd>
               </div>
             </dl>
-            <button type="button" onClick={generate} disabled={generating} className="btn btn-primary px-6 py-3 text-base">
-              {generating ? "Building your production…" : "⚡ Generate production blueprint"}
-            </button>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <button type="button" onClick={generate} disabled={generating} className="btn btn-primary px-6 py-3 text-base">
+                {generating ? "Building your production…" : "⚡ Generate production blueprint"}
+              </button>
+              <UsageHint label="blueprint generations" usage={usage?.usage.blueprint} />
+            </div>
             {generating && <p className="mt-3 text-xs text-slate-500">This can take a few seconds. Keep this page open.</p>}
           </div>
         )}

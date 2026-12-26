@@ -1,3 +1,4 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { createSupabaseServerClient } from "./supabase/server";
 import { PLANS, isPlanId, planName, type PlanId, type UsageFeature } from "./plans.ts";
 
@@ -149,8 +150,8 @@ export async function consumeUsage(feature: UsageFeature): Promise<ConsumeResult
 }
 
 /** Gives one reserved generation back after a failure that made nothing. */
-export async function refundUsage(feature: UsageFeature): Promise<void> {
-  const supabase = await createSupabaseServerClient();
+export async function refundUsage(feature: UsageFeature, client?: SupabaseClient): Promise<void> {
+  const supabase = client ?? (await createSupabaseServerClient());
   try {
     const { error } = await supabase.rpc("refund_usage", { p_feature: feature });
     if (error) console.warn("Usage refund failed.", error.message);

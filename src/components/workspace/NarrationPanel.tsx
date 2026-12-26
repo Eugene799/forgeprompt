@@ -5,6 +5,7 @@ import CopyButton from "@/components/CopyButton";
 import { formatDuration, readingSeconds, sceneRange } from "@/lib/format";
 import { NARRATION_STYLES } from "@/lib/options";
 import type { NarrationStyle } from "@/lib/types";
+import UsageHint from "@/components/UsageHint";
 import type { PanelProps } from "./types";
 
 const DELIVERY: Record<string, string> = {
@@ -19,7 +20,7 @@ const SPEED: Record<string, string> = {
   social: "1.05×–1.15× with tight cuts",
 };
 
-export default function NarrationPanel({ project, updateBlueprint, callGenerate, busy }: PanelProps) {
+export default function NarrationPanel({ project, updateBlueprint, callGenerate, busy, usage }: PanelProps) {
   const bp = project.blueprint;
   const [styleChoice, setStyleChoice] = useState<string>(project.narrationStyle);
   if (!bp) return <p className="text-sm text-slate-400">No blueprint yet.</p>;
@@ -64,14 +65,17 @@ export default function NarrationPanel({ project, updateBlueprint, callGenerate,
               Language: <span className="text-slate-300">{project.language}</span>
             </p>
             {(styleChanged || busy?.type === "full") && (
-              <button
-                type="button"
-                onClick={() => void callGenerate({ action: "full", settings: { narrationStyle: styleChoice as NarrationStyle } })}
-                disabled={busy !== null}
-                className="btn btn-primary btn-sm mt-3"
-              >
-                {busy?.type === "full" ? "Rewriting…" : "Apply style and rewrite blueprint"}
-              </button>
+              <div className="mt-3 flex flex-col items-start gap-1">
+                <button
+                  type="button"
+                  onClick={() => void callGenerate({ action: "full", settings: { narrationStyle: styleChoice as NarrationStyle } })}
+                  disabled={busy !== null}
+                  className="btn btn-primary btn-sm"
+                >
+                  {busy?.type === "full" ? "Rewriting…" : "Apply style and rewrite blueprint"}
+                </button>
+                <UsageHint label="blueprint generations" usage={usage?.usage.blueprint} />
+              </div>
             )}
             {styleChanged && (
               <p className="mt-2 text-[11px] leading-relaxed text-amber-300/80">

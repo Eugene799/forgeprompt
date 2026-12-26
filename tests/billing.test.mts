@@ -10,7 +10,9 @@ import {
 } from "../src/lib/plans.ts";
 import {
   billingErrorStatus,
+  checkoutSessionUpdateFrom,
   encodeStripeParams,
+  invoicePaymentFailedUpdateFrom,
   isOpenSubscriptionStatus,
   planFromPriceId,
   priceIdFor,
@@ -97,6 +99,85 @@ test("verifyStripeSignature accepts a fresh signature and rejects bad or old one
   // A header with several v1 signatures passes when one matches.
   const extra = `t=${now},v1=${"0".repeat(64)},v1=${createHmac("sha256", secret).update(`${now}.${payload}`).digest("hex")}`;
   assert.equal(verifyStripeSignature(payload, extra, secret, 300, now), true);
+});
+
+test("checkout sessions map paid and failed payments to the right plan state", () => {
+  const paid = checkoutSessionUpdateFrom({
+    mode: "subscription",
+    payment_status: "paid",
+    customer: "cus_1",
+    subscription: "sub_1",
+    metadata: { user_id: "user-1", plan: "pro" },
+  });
+  assert.deepEqual(paid, {
+    plan: "pro",
+    status: "active",
+    subscriptionId: "sub_1",
+    customerId: "cus_1",
+    userId: "user-1",
+    currentPeriodEnd: null,
+  });
+  const noPayment = checkoutSessionUpdateFrom({
+    mode: "subscription",
+    payment_status: "no_payment_required",
+    customer: { id: "cus_2" },
+    subscription: { id: "sub_2" },
+    metadata: { user_id: "user-2", plan: "studio" },
+  });
+  assert.equal(noPayment?.plan, "studio");
+  assert.equal(noPayment?.status, "active");
+  const unpaid = checkoutSessionUpdateFrom({
+    mode: "subscription",
+    payment_status: "unpaid",
+    customer: "cus_3",
+    subscription: "sub_3",
+    metadata: { user_id: "user-3", plan: "pro" },
+  });
+  assert.equal(unpaid?.plan, "free");
+  assert.equal(unpaid?.status, "incomplete");
+  assert.equal(unpaid?.subscriptionId, "sub_3");
+  assert.equal(
+    checkoutSessionUpdateFrom({ mode: "payment", payment_status: "paid", metadata: { user_id: "u", plan: "pro" } }),
+    null,
+  );
+  assert.equal(
+    checkoutSessionUpdateFrom({ mode: "subscription", payment_status: "paid", customer: "cus", metadata: { user_id: "u", plan: "gold" } }),
+    null,
+  );
+});
+
+test("failed invoice events map to past due and find the subscription and user", () => {
+  const legacy = invoicePaymentFailedUpdateFrom({
+    customer: "cus_1",
+    subscription: "sub_1",
+    metadata: { user_id: "user-1" },
+  });
+  assert.equal(legacy.plan, null, "the paid plan stays during the grace period");
+  assert.equal(legacy.status, "past_due");
+  assert.equal(legacy.subscriptionId, "sub_1");
+  assert.equal(legacy.customerId, "cus_1");
+  assert.equal(legacy.userId, "user-1");
+
+  const nested = invoicePaymentFailedUpdateFrom({
+    customer: { id: "cus_2" },
+    parent: {
+      subscription_details: {
+        subscription: "sub_2",
+        metadata: { user_id: "user-2" },
+      },
+    },
+  });
+  assert.equal(nested.subscriptionId, "sub_2");
+  assert.equal(nested.customerId, "cus_2");
+  assert.equal(nested.userId, "user-2");
+
+  const lineMeta = invoicePaymentFailedUpdateFrom({
+    customer: "cus_3",
+    subscription: { id: "sub_3" },
+    lines: { data: [{ metadata: { user_id: "user-3" } }] },
+  });
+  assert.equal(lineMeta.subscriptionId, "sub_3");
+  assert.equal(lineMeta.userId, "user-3");
 });
 
 test("subscriptionUpdateFrom maps Stripe status and plan metadata", () => {
