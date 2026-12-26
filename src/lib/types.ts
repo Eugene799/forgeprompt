@@ -138,6 +138,8 @@ export interface SceneFrame {
   prompt: string;
   aspectRatio: string;
   model: string;
+  /** Credit line for stock media (for example a Pexels photo). Empty for AI images. */
+  credit: string;
   createdAt: string;
 }
 
@@ -153,7 +155,9 @@ export interface SceneClip {
   durationSec: number;
   resolution: string;
   model: string;
-  /** The key frame that this clip was animated from. */
+  /** The key frame that this clip was animated from. Empty for a stock video clip. */
   frameId: string;
+  /** Credit line for stock media (for example a Pexels video). Empty for AI clips. */
+  credit: string;
   createdAt: string;
 }

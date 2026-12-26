@@ -20,12 +20,14 @@ export default function SceneClipPreview({
   clipsLoaded,
   clipsFailed,
   configured,
+  stockConfigured,
   generating,
   busy,
   continuityLocked,
   frameChanged,
   promptChanged,
   onGenerate,
+  onGenerateStock,
 }: {
   clip: SceneClip | undefined;
   sceneNumber: number;
@@ -37,16 +39,20 @@ export default function SceneClipPreview({
   clipsLoaded: boolean;
   clipsFailed: boolean;
   configured: boolean;
+  stockConfigured: boolean;
   generating: boolean;
   busy: boolean;
   continuityLocked: boolean;
   frameChanged: boolean;
   promptChanged: boolean;
   onGenerate: () => void;
+  onGenerateStock: () => void;
 }) {
   // Remember which video URL failed, so a newly generated clip tries to load again.
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const broken = clip !== undefined && failedUrl === clip.url;
+  // A clip with no key frame came from Pexels stock video, not image-to-video.
+  const isStock = Boolean(clip && !clip.frameId);
 
   const boxClass =
     aspectRatio === "9:16"
@@ -65,7 +71,7 @@ export default function SceneClipPreview({
           ? "Loading clip…"
           : !promptPresent
             ? "No video prompt"
-            : !hasFrame
+            : !hasFrame && !stockConfigured
               ? "Generate a key frame first"
               : "No clip yet";
 
@@ -84,7 +90,7 @@ export default function SceneClipPreview({
       {clip && !broken ? (
         <div
           className={`overflow-hidden rounded-lg border border-line bg-black/40 ${boxClass}`}
-          title={`${clip.durationSec}s clip · ${clip.resolution} · ${clip.model}`}
+          title={`${clip.durationSec}s clip · ${clip.resolution} · ${clip.model}${clip.credit ? ` · ${clip.credit}` : ""}`}
         >
           <video
             src={clip.url}
@@ -118,6 +124,21 @@ export default function SceneClipPreview({
         >
           {generating ? "Generating clip…" : clip ? "↻ Regenerate clip" : `＋ Generate ${durationSec}s clip`}
         </button>
+        <button
+          type="button"
+          onClick={onGenerateStock}
+          disabled={busy || !promptPresent || !stockConfigured}
+          className="btn btn-ghost btn-sm flex-1 whitespace-nowrap sm:flex-none"
+          title={
+            !promptPresent
+              ? "Write a video prompt for this scene first"
+              : !stockConfigured
+                ? "Stock videos are not set up yet"
+                : "Find a Pexels stock video from this scene's video prompt (no continuity lock)"
+          }
+        >
+          {generating ? "Working…" : "🎞 Stock video"}
+        </button>
       </div>
       {clip && !broken && (
         <a
@@ -128,22 +149,30 @@ export default function SceneClipPreview({
           ⬇ Save clip
         </a>
       )}
+      {clip?.credit && (
+        <p className="text-[10px] leading-snug text-slate-500 sm:max-w-52 sm:text-right">{clip.credit}</p>
+      )}
       {clip && broken && (
         <p className="text-[11px] leading-snug text-amber-300/90 sm:max-w-52 sm:text-right">
           The stored clip video could not be loaded. Regenerate the clip to make a new one.
         </p>
       )}
-      {clip && !broken && frameChanged && (
+      {clip && !broken && !isStock && frameChanged && (
         <p className="text-[11px] leading-snug text-amber-300/90 sm:max-w-52 sm:text-right">
           The key frame changed since this clip was made. Generate a new clip to match.
         </p>
       )}
-      {clip && !broken && !frameChanged && promptChanged && (
+      {clip && !broken && !isStock && !frameChanged && promptChanged && (
         <p className="text-[11px] leading-snug text-amber-300/90 sm:max-w-52 sm:text-right">
           The video prompt changed since this clip was made. Generate a new clip to match.
         </p>
       )}
-      {continuityLocked && (
+      {clip && !broken && isStock && (
+        <p className="text-[10px] leading-snug text-slate-500 sm:max-w-52 sm:text-right">
+          Stock video clip from Pexels. It does not use the continuity lock.
+        </p>
+      )}
+      {continuityLocked && !isStock && (
         <p className="text-[10px] leading-snug text-slate-500 sm:max-w-52 sm:text-right">
           🔒 Continuity lock included in the clip prompt.
         </p>

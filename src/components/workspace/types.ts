@@ -40,17 +40,28 @@ export interface HistoryPanelProps extends PanelProps {
   undoVersion: () => Promise<boolean>;
 }
 
+/** Name and setup state of the stock media provider (Pexels photos and videos). */
+export interface StockProviderInfo {
+  name: string;
+  configured: boolean;
+}
+
 /** Name and setup state of the image provider that makes storyboard frames. */
 export interface FrameProviderInfo {
   name: string;
   configured: boolean;
+  stock?: StockProviderInfo;
 }
 
 /** Name and setup state of the video provider that makes storyboard clips. */
 export interface ClipProviderInfo {
   name: string;
   configured: boolean;
+  stock?: StockProviderInfo;
 }
+
+/** Where a storyboard frame or clip comes from. */
+export type MediaSource = "ai" | "stock";
 
 export interface StoryboardPanelProps extends PanelProps {
   frames: SceneFrame[] | null;
@@ -58,11 +69,11 @@ export interface StoryboardPanelProps extends PanelProps {
   frameProvider: FrameProviderInfo | null;
   frameProgress: { done: number; total: number } | null;
   refreshFrames: () => Promise<void>;
-  generateFrame: (sceneId: string) => Promise<boolean>;
+  generateFrame: (sceneId: string, source?: MediaSource) => Promise<boolean>;
   generateMissingFrames: () => Promise<void>;
   clips: SceneClip[] | null;
   clipsError: string;
   clipProvider: ClipProviderInfo | null;
   refreshClips: () => Promise<void>;
-  generateClip: (sceneId: string) => Promise<boolean>;
+  generateClip: (sceneId: string, source?: MediaSource) => Promise<boolean>;
 }

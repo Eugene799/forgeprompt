@@ -93,6 +93,8 @@ export default function StoryboardPanel({
   const clipCount = bp.scenes.filter((s) => sceneClips.has(s.id)).length;
   const clipsConfigured = clipProvider?.configured !== false;
   const clipBusyScene = busy?.type === "clip" ? busy.sceneId : null;
+  const stockProvider = frameProvider?.stock ?? clipProvider?.stock;
+  const stockConfigured = stockProvider?.configured === true;
 
   function toggle(sceneId: string) {
     setExpanded((prev) => {
@@ -298,6 +300,16 @@ export default function StoryboardPanel({
         </div>
       )}
 
+      {stockProvider && !stockProvider.configured && (
+        <div
+          role="status"
+          className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs leading-relaxed text-amber-200"
+        >
+          Stock photos and videos are not set up yet. Add PEXELS_API_KEY to your project secrets, then reload this
+          page. {stockProvider.name} supplies the stock photo and stock video buttons.
+        </div>
+      )}
+
       <div className="space-y-3">
         {bp.scenes.map((s, i) => {
           const isOpen = expanded.has(s.id);
@@ -415,10 +427,12 @@ export default function StoryboardPanel({
                     framesLoaded={frames !== null}
                     framesFailed={Boolean(framesError)}
                     configured={framesConfigured}
+                    stockConfigured={stockConfigured}
                     generating={frameBusyScene === s.id}
                     busy={busy !== null}
                     promptChanged={frame ? frame.prompt.trim() !== s.imagePrompt.trim() : false}
                     onGenerate={() => void generateFrame(s.id)}
+                    onGenerateStock={() => void generateFrame(s.id, "stock")}
                   />
                   <SceneClipPreview
                     clip={clip}
@@ -431,12 +445,14 @@ export default function StoryboardPanel({
                     clipsLoaded={clips !== null}
                     clipsFailed={Boolean(clipsError)}
                     configured={clipsConfigured}
+                    stockConfigured={stockConfigured}
                     generating={clipBusyScene === s.id}
                     busy={busy !== null}
                     continuityLocked={Boolean(bp.continuity)}
                     frameChanged={Boolean(clip && frame && clip.frameId !== frame.id)}
                     promptChanged={clip ? clip.prompt.trim() !== clipPrompt.trim() : false}
                     onGenerate={() => void generateClip(s.id)}
+                    onGenerateStock={() => void generateClip(s.id, "stock")}
                   />
                 </div>
               </div>
@@ -565,6 +581,15 @@ export default function StoryboardPanel({
         ＋ Add another scene
       </button>
 
+      {stockConfigured && (
+        <p className="mt-3 text-[11px] text-slate-500">
+          Stock photos and videos are provided by{" "}
+          <a href="https://www.pexels.com" target="_blank" rel="noreferrer" className="underline hover:text-slate-300">
+            Pexels
+          </a>
+          . Each stock frame and clip shows its photographer or videographer credit.
+        </p>
+      )}
     </div>
   );
 }

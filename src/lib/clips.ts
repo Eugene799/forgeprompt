@@ -17,7 +17,7 @@ import type { SceneClip } from "./types";
 export const CLIP_BUCKET = "storyboard-clips";
 
 const CLIP_COLUMNS =
-  "id, project_id, user_id, scene_id, storage_path, prompt, aspect_ratio, duration_sec, resolution, model, mime_type, frame_id, created_at";
+  "id, project_id, user_id, scene_id, storage_path, prompt, aspect_ratio, duration_sec, resolution, model, mime_type, frame_id, credit, created_at";
 
 export interface ClipRow {
   id: string;
@@ -32,6 +32,7 @@ export interface ClipRow {
   model: string;
   mime_type: string;
   frame_id: string;
+  credit: string;
   created_at: string;
 }
 
@@ -55,6 +56,7 @@ function rowToClip(row: ClipRow): SceneClip {
     resolution: row.resolution,
     model: row.model,
     frameId: row.frame_id,
+    credit: row.credit ?? "",
     createdAt: row.created_at,
   };
 }
@@ -99,6 +101,7 @@ export interface SaveClipInput {
   durationSec: number;
   resolution: string;
   model: string;
+  credit?: string;
 }
 
 /**
@@ -132,6 +135,7 @@ export async function saveClip(userId: string, projectId: string, input: SaveCli
         model: input.model.slice(0, 120),
         mime_type: input.mimeType,
         frame_id: input.frameId,
+        credit: (input.credit ?? "").slice(0, 300),
       },
       { onConflict: "project_id,scene_id" },
     )

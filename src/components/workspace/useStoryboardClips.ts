@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { Blueprint, SceneClip } from "@/lib/types";
-import type { BusyState, ClipProviderInfo } from "./types";
+import type { BusyState, ClipProviderInfo, MediaSource } from "./types";
 
 export interface StoryboardClipsOptions {
   projectId: string;
@@ -19,7 +19,7 @@ export interface StoryboardClipsState {
   clipsError: string;
   clipProvider: ClipProviderInfo | null;
   refreshClips: () => Promise<void>;
-  generateClip: (sceneId: string) => Promise<boolean>;
+  generateClip: (sceneId: string, source?: MediaSource) => Promise<boolean>;
 }
 
 /**
@@ -65,14 +65,17 @@ export function useStoryboardClips({
     }
   }
 
-  async function requestClip(sceneId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  async function requestClip(
+    sceneId: string,
+    source: MediaSource = "ai",
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
     try {
       // Finish pending autosaves first so the clip uses the latest video prompt and continuity locks.
       await flushPendingSaves();
       const res = await fetch(`/api/projects/${projectId}/clips`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sceneId }),
+        body: JSON.stringify({ sceneId, source }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         clip?: SceneClip;
@@ -97,22 +100,23 @@ export function useStoryboardClips({
     }
   }
 
-  async function generateClip(sceneId: string): Promise<boolean> {
+  async function generateClip(sceneId: string, source: MediaSource = "ai"): Promise<boolean> {
     if (busy !== null) return false;
     setGenError("");
     setNotice(null);
     setBusy({ type: "clip", sceneId });
     try {
-      const result = await requestClip(sceneId);
+      const result = await requestClip(sceneId, source);
       if (!result.ok) {
         setGenError(result.error);
         return false;
       }
       const sceneTitle = blueprint?.scenes.find((s) => s.id === sceneId)?.title;
+      const what = source === "stock" ? "Stock video clip" : "Video clip generated";
       setNotice({
         text: sceneTitle
-          ? `Video clip generated for "${sceneTitle}" and saved with this project.`
-          : "Video clip generated and saved with this project.",
+          ? `${what} for "${sceneTitle}" and saved with this project.`
+          : `${what} and saved with this project.`,
         undo: false,
       });
       return true;

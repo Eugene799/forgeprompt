@@ -6,7 +6,7 @@
    - Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
    - Set `NEXT_PUBLIC_SITE_URL` to the public app URL, for example `http://localhost:3000` or your production domain.
    - Add `SUPABASE_SERVICE_ROLE_KEY` to enable full account deletion and shared auth rate limits.
-   - Add an AI writer key (`OLLAMA_API_KEY` or `OPENAI_API_KEY`) and a VideoGen key (`VIDEOGEN_API_KEY`) for storyboard frames and clips. See `.env.example` for all options.
+   - Add an AI writer key (`OLLAMA_API_KEY` or `OPENAI_API_KEY`) and a VideoGen key (`VIDEOGEN_API_KEY`) for storyboard frames and clips. Add `PEXELS_API_KEY` for Pexels stock photos and videos. See `.env.example` for all options.
 
 2. Run `supabase/schema.sql` once in the Supabase SQL Editor. It creates the tables, policies, storage bucket, and rate-limit function.
 
@@ -66,6 +66,10 @@ Each new blueprint gets a continuity lock: a style phrase, location locks, and e
 Storyboard Studio makes real image-to-video clips. Generate a key frame for a scene, then click **Generate clip**. The clip starts from that key frame and uses the scene's video prompt with its continuity lock, so locked characters, locations, and style stay the same. Clips are saved in the private `storyboard-clips` Storage bucket and shown in the scene card. If the key frame or video prompt changes later, the scene card says the clip is out of date.
 
 Key frames and clips use `VIDEOGEN_API_KEY`. VideoGen picks the video model for each clip. Clips are silent (`generateAudio: false`) to keep the cost low. Clip length follows the scene length, rounded to a whole second and kept between 2 and 15 seconds. Set the optional quality tier with `VIDEOGEN_IMAGE_QUALITY` or `VIDEOGEN_VIDEO_QUALITY` (`LOW`, `STANDARD`, `HIGH`, or `MAX`; default `STANDARD`).
+
+## Stock photos and videos
+
+Add `PEXELS_API_KEY` to turn on the **📷 Stock photo** and **🎞 Stock video** buttons in Storyboard. Stock photos use the scene image prompt as a Pexels search query and become that scene's key frame. Stock videos use the scene video prompt as a Pexels search query and become that scene's clip. Stock media does not use the continuity lock, because Pexels needs short keywords. Every stock frame and clip shows its Pexels credit line. Pexels stock counts toward the same monthly key frame and video clip limits as AI generations. Run the latest `supabase/schema.sql` to add the `project_clips` table, the `storyboard-clips` bucket, the credit columns, and the clip usage limit.
 
 ## Tests
 

@@ -16,7 +16,8 @@ import type { Blueprint, SceneFrame } from "./types";
 
 export const FRAME_BUCKET = "storyboard-frames";
 
-const FRAME_COLUMNS = "id, project_id, user_id, scene_id, storage_path, prompt, aspect_ratio, model, mime_type, created_at";
+const FRAME_COLUMNS =
+  "id, project_id, user_id, scene_id, storage_path, prompt, aspect_ratio, model, mime_type, credit, created_at";
 
 export interface FrameRow {
   id: string;
@@ -28,6 +29,7 @@ export interface FrameRow {
   aspect_ratio: string;
   model: string;
   mime_type: string;
+  credit: string;
   created_at: string;
 }
 
@@ -48,6 +50,7 @@ function rowToFrame(row: FrameRow): SceneFrame {
     prompt: row.prompt,
     aspectRatio: row.aspect_ratio,
     model: row.model,
+    credit: row.credit ?? "",
     createdAt: row.created_at,
   };
 }
@@ -109,6 +112,7 @@ export interface SaveFrameInput {
   prompt: string;
   aspectRatio: string;
   model: string;
+  credit?: string;
 }
 
 /**
@@ -139,6 +143,7 @@ export async function saveFrame(userId: string, projectId: string, input: SaveFr
         aspect_ratio: input.aspectRatio,
         model: input.model.slice(0, 120),
         mime_type: input.mimeType,
+        credit: (input.credit ?? "").slice(0, 300),
       },
       { onConflict: "project_id,scene_id" },
     )

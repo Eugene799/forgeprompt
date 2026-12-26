@@ -237,6 +237,8 @@ before(async () => {
       VIDEOGEN_IMAGE_POLL_MS: "5",
       VIDEOGEN_VIDEO_POLL_MS: "5",
       IMAGE_TIMEOUT_MS: "5000",
+      PEXELS_API_KEY: "",
+      PEXELS_BASE_URL: "",
       // Billing stays off in tests; the webhook secret lets the signature guard run.
       STRIPE_SECRET_KEY: "",
       STRIPE_WEBHOOK_SECRET: "test-webhook-secret",
@@ -909,7 +911,11 @@ test("project creation and access guards", { timeout: 90_000 }, async (t) => {
     const empty = await ownerSession.request(`/api/projects/${frameProjectId}/frames`);
     assert.equal(empty.status, 200, JSON.stringify(empty.body));
     assert.deepEqual(empty.body.frames, []);
-    assert.deepEqual(empty.body.imageProvider, { name: "VideoGen", configured: true });
+    assert.deepEqual(empty.body.imageProvider, {
+      name: "VideoGen",
+      configured: true,
+      stock: { name: "Pexels", configured: false },
+    });
 
     // Request validation.
     assert.equal(

@@ -57,9 +57,13 @@ create table if not exists public.project_frames (
   aspect_ratio text not null default '16:9',
   model text not null default '',
   mime_type text not null default 'image/jpeg',
+  credit text not null default '',
   created_at timestamptz not null default now(),
   unique (project_id, scene_id)
 );
+
+-- Older installs may not have the Pexels credit column yet.
+alter table public.project_frames add column if not exists credit text not null default '';
 
 create index if not exists project_frames_project_id_created_at_idx
   on public.project_frames (project_id, created_at desc);
@@ -80,9 +84,13 @@ create table if not exists public.project_clips (
   resolution text not null default '720p',
   model text not null default '',
   mime_type text not null default 'video/mp4',
+  credit text not null default '',
   created_at timestamptz not null default now(),
   unique (project_id, scene_id)
 );
+
+-- Older installs may not have the Pexels credit column yet.
+alter table public.project_clips add column if not exists credit text not null default '';
 
 create index if not exists project_clips_project_id_created_at_idx
   on public.project_clips (project_id, created_at desc);
