@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { Blueprint, ClipJob, SceneClip } from "@/lib/types";
 import { notifyUsageChanged } from "@/lib/usage-client";
 import { DEFAULT_CLIP_QUALITY, type ClipQuality } from "@/lib/clip-quality";
+import { bulkFailureFor } from "@/lib/bulk-plan";
 import type { BulkFailure, BulkProgress, BulkResult, BusyState, ClipProviderInfo, MediaSource } from "./types";
 
 export interface StoryboardClipsOptions {
@@ -279,16 +280,6 @@ export function useStoryboardClips({
     setClipProgress((prev) => (prev ? { ...prev, stopping: true } : prev));
   }
 
-  function failureFor(sceneId: string, error: string): BulkFailure {
-    const index = blueprint?.scenes.findIndex((scene) => scene.id === sceneId) ?? -1;
-    return {
-      sceneId,
-      sceneNumber: index >= 0 ? index + 1 : 0,
-      title: index >= 0 ? (blueprint?.scenes[index].title ?? "") : "",
-      error,
-    };
-  }
-
   async function runClips(sceneIds: string[], quality: ClipQuality, retry: boolean): Promise<void> {
     if (busy !== null || sceneIds.length === 0) return;
     setGenError("");
@@ -312,57 +303,50 @@ export function useStoryboardClips({
         setBusy({ type: "bulk-clips", sceneId });
         setClipProgress({ done, total: planned, stopping: stopRequested.current });
 
-        const result = await requestClip(sceneId, "ai", quality);
-        if (!result.ok) {
-          failed.push(failureFor(sceneId, result.error));
-          done = i + 1;
-          setClipProgress({ done, total: planned, stopping: stopRequested.current });
-          continue;
-        }
-        const job = result.job;
-        if (!job) {
-          failed.push(failureFor(sceneId, "Could not generate the clip. Please try again."));
-          done = i + 1;
-          setClipProgress({ done, total: planned, stopping: stopRequested.current });
-          continue;
-        }
-        if (pollingJobs.current.has(job.id)) {
-          failed.push(failureFor(sceneId, "Another clip is still being generated. Wait for it to finish, then try again."));
-          done = i + 1;
-          setClipProgress({ done, total: planned, stopping: stopRequested.current });
-          continue;
-        }
-        pollingJobs.current.add(job.id);
-        let waited: ClipJobWait;
-        try {
-          waited = await waitForJob(job.id);
-        } finally {
-          pollingJobs.current.delete(job.id);
-        }
-        if (!alive.current) return;
         // One failed clip does not stop the run. Keep its error for the retry list.
-        if (waited.ok) made += 1;
-        else failed.push(failureFor(sceneId, waited.error || "Could not generate the clip. Please try again."));
+        const result = await requestClip(sceneId, "ai", quality);
+        const job = result.ok ? result.job : undefined;
+        let error = "";
+        if (!result.ok) {
+          error = result.error;
+        } else if (!job) {
+          error = "Could not generate the clip. Please try again.";
+        } else if (pollingJobs.current.has(job.id)) {
+          error = "Another clip is still being generated. Wait for it to finish, then try again.";
+        } else {
+          pollingJobs.current.add(job.id);
+          let waited: ClipJobWait;
+          try {
+            waited = await waitForJob(job.id);
+          } finally {
+            pollingJobs.current.delete(job.id);
+          }
+          if (!alive.current) return;
+          if (waited.ok) made += 1;
+          else error = waited.error || "Could not generate the clip. Please try again.";
+        }
+        if (error) failed.push(bulkFailureFor(blueprint?.scenes, sceneId, error));
         done = i + 1;
         setClipProgress({ done, total: planned, stopping: stopRequested.current });
       }
       const stopped = stopRequested.current && done < planned;
       setClipResult({ planned, made, failed, stopped, retry });
-      if (failed.length > 0) {
-        // The failure banner shows the summary and the Retry button for the failed items.
-      } else if (stopped) {
-        setNotice({
-          text:
-            made === 0
-              ? "Stopped before the first clip. No clips were generated."
-              : `Stopped after ${made} of ${planned} video clips. ${made} ${made === 1 ? "was" : "were"} saved with this project.`,
-          undo: false,
-        });
-      } else {
-        setNotice({
-          text: `${made} video ${made === 1 ? "clip was" : "clips were"} generated and saved with this project.`,
-          undo: false,
-        });
+      // With failed items, the failure banner shows the summary and the Retry button.
+      if (failed.length === 0) {
+        if (stopped) {
+          setNotice({
+            text:
+              made === 0
+                ? "Stopped before the first clip. No clips were generated."
+                : `Stopped after ${made} of ${planned} video clips. ${made} ${made === 1 ? "was" : "were"} saved with this project.`,
+            undo: false,
+          });
+        } else {
+          setNotice({
+            text: `${made} video ${made === 1 ? "clip was" : "clips were"} generated and saved with this project.`,
+            undo: false,
+          });
+        }
       }
     } finally {
       if (pollingJobs.current.size === 0) setBusy(null);

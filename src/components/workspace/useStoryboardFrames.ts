@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Blueprint, SceneFrame } from "@/lib/types";
 import { notifyUsageChanged } from "@/lib/usage-client";
+import { bulkFailureFor } from "@/lib/bulk-plan";
 import type { BulkFailure, BulkProgress, BulkResult, BusyState, FrameProviderInfo, MediaSource } from "./types";
 
 export interface StoryboardFramesOptions {
@@ -144,16 +145,6 @@ export function useStoryboardFrames({
     setFrameProgress((prev) => (prev ? { ...prev, stopping: true } : prev));
   }
 
-  function failureFor(sceneId: string, error: string): BulkFailure {
-    const index = blueprint?.scenes.findIndex((scene) => scene.id === sceneId) ?? -1;
-    return {
-      sceneId,
-      sceneNumber: index >= 0 ? index + 1 : 0,
-      title: index >= 0 ? (blueprint?.scenes[index].title ?? "") : "",
-      error,
-    };
-  }
-
   async function runFrames(sceneIds: string[], mode: "missing" | "all" | "retry"): Promise<void> {
     if (busy !== null || sceneIds.length === 0) return;
     setGenError("");
@@ -175,30 +166,31 @@ export function useStoryboardFrames({
         done = i + 1;
         // One failed scene does not stop the run. Keep its error for the retry list.
         if (result.ok) made += 1;
-        else failed.push(failureFor(sceneId, result.error));
+        else failed.push(bulkFailureFor(blueprint?.scenes, sceneId, result.error));
         setFrameProgress({ done, total: planned, stopping: stopRequested.current });
       }
       const stopped = stopRequested.current && done < planned;
       setFrameResult({ planned, made, failed, stopped, retry: mode === "retry" });
-      if (failed.length > 0) {
-        // The failure banner shows the summary and the Retry button for the failed items.
-      } else if (stopped) {
-        setNotice({
-          text:
-            made === 0
-              ? "Stopped before the first key frame. No key frames were generated."
-              : `Stopped after ${made} of ${planned} key frames. ${made} ${made === 1 ? "was" : "were"} saved with this project.`,
-          undo: false,
-        });
-      } else {
-        setNotice({
-          text: `${
-            mode === "missing"
-              ? `${made} missing key ${made === 1 ? "frame was" : "frames were"}`
-              : `${made} key ${made === 1 ? "frame was" : "frames were"}`
-          } generated and saved with this project.`,
-          undo: false,
-        });
+      // With failed items, the failure banner shows the summary and the Retry button.
+      if (failed.length === 0) {
+        if (stopped) {
+          setNotice({
+            text:
+              made === 0
+                ? "Stopped before the first key frame. No key frames were generated."
+                : `Stopped after ${made} of ${planned} key frames. ${made} ${made === 1 ? "was" : "were"} saved with this project.`,
+            undo: false,
+          });
+        } else {
+          setNotice({
+            text: `${
+              mode === "missing"
+                ? `${made} missing key ${made === 1 ? "frame was" : "frames were"}`
+                : `${made} key ${made === 1 ? "frame was" : "frames were"}`
+            } generated and saved with this project.`,
+            undo: false,
+          });
+        }
       }
     } finally {
       setBusy(null);

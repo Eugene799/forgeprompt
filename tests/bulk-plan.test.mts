@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bulkClipCreditEstimate, planBulkRun, summarizeBulkFailureRun } from "../src/lib/bulk-plan.ts";
+import { bulkClipCreditEstimate, bulkFailureFor, planBulkRun, summarizeBulkFailureRun } from "../src/lib/bulk-plan.ts";
 
 test("planBulkRun previews how many items fit in the monthly plan", () => {
   assert.deepEqual(planBulkRun({ planned: 5, existing: 2, remaining: 3 }), {
@@ -67,6 +67,13 @@ test("summarizeBulkFailureRun describes failed items in a Generate all run", () 
     summarizeBulkFailureRun({ kind: "clips", planned: 3, made: 0, failed: 2, stopped: true, retry: true }),
     "Stopped after 2 of 3 retried video clips. 0 were saved and 2 failed.",
   );
+});
+
+test("bulkFailureFor finds the scene number and title, or leaves them empty when the scene is gone", () => {
+  const scenes = [{ id: "a", title: "Hook" }, { id: "b", title: "Setup" }] as Parameters<typeof bulkFailureFor>[0];
+  assert.deepEqual(bulkFailureFor(scenes, "b", "HTTP 500"), { sceneId: "b", sceneNumber: 2, title: "Setup", error: "HTTP 500" });
+  assert.deepEqual(bulkFailureFor(scenes, "gone", "HTTP 500"), { sceneId: "gone", sceneNumber: 0, title: "", error: "HTTP 500" });
+  assert.deepEqual(bulkFailureFor(null, "a", "x"), { sceneId: "a", sceneNumber: 0, title: "", error: "x" });
 });
 
 test("bulkClipCreditEstimate adds the VideoGen credits for all clips in a run", () => {

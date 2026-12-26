@@ -1,3 +1,4 @@
+import type { Blueprint } from "./types.ts";
 import { clipCreditEstimate, type ClipQuality } from "./clip-quality.ts";
 
 /** Plan math for a Generate all run, shared by the preview and its tests. */
@@ -42,6 +43,21 @@ export function planBulkRun({
     overLimit: safePlanned - willGenerate,
     planKnown,
     canStart: safePlanned > 0 && willGenerate > 0,
+  };
+}
+
+/**One failed scene in a Generate all run, with its scene number and title from the blueprint. */
+export function bulkFailureFor(
+  scenes: Blueprint["scenes"] | null | undefined,
+  sceneId: string,
+  error: string,
+): { sceneId: string; sceneNumber: number; title: string; error: string } {
+  const index = scenes ? scenes.findIndex((scene) => scene.id === sceneId) : -1;
+  return {
+    sceneId,
+    sceneNumber: index >= 0 ? index + 1 : 0,
+    title: index >= 0 ? (scenes?.[index].title ?? "") : "",
+    error,
   };
 }
 
