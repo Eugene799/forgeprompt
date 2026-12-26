@@ -63,6 +63,13 @@ export function formatPrice(priceUsd: number): string {
   return Number.isInteger(dollars) ? `$${dollars}` : `$${dollars.toFixed(2)}`;
 }
 
+/** Used and left units for one monthly plan feature. Left never goes below zero. */
+export function monthlyUsageCounts(used: number, limit: number): { used: number; left: number; limit: number } {
+  const safeLimit = Math.max(0, Math.floor(Number.isFinite(limit) ? limit : 0));
+  const safeUsed = Math.max(0, Math.floor(Number.isFinite(used) ? used : 0));
+  return { used: safeUsed, left: Math.max(0, safeLimit - safeUsed), limit: safeLimit };
+}
+
 /** Text for a blocked generation, shown to the signed-in user. */
 export function usageLimitMessage(feature: UsageFeature, limit: number): string {
   const noun = FEATURE_LABELS[feature];

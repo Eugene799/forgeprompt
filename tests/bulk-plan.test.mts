@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bulkClipCreditEstimate, planBulkRun } from "../src/lib/bulk-plan.ts";
+import { bulkClipCreditEstimate, planBulkRun, summarizeBulkFailureRun } from "../src/lib/bulk-plan.ts";
 
 test("planBulkRun previews how many items fit in the monthly plan", () => {
   assert.deepEqual(planBulkRun({ planned: 5, existing: 2, remaining: 3 }), {
@@ -44,6 +44,29 @@ test("planBulkRun handles unknown usage, negative numbers, and empty runs", () =
   assert.equal(planBulkRun({ planned: 2, existing: 1, remaining: -4 }).willGenerate, 0);
   assert.equal(planBulkRun({ planned: Number.NaN, existing: 1, remaining: 5 }).planned, 0);
   assert.equal(planBulkRun({ planned: 2, existing: 1, remaining: Number.POSITIVE_INFINITY }).planKnown, false);
+});
+
+test("summarizeBulkFailureRun describes failed items in a Generate all run", () => {
+  assert.equal(
+    summarizeBulkFailureRun({ kind: "frames", planned: 4, made: 2, failed: 2, stopped: false, retry: false }),
+    "2 of 4 key frames were saved. 2 failed.",
+  );
+  assert.equal(
+    summarizeBulkFailureRun({ kind: "frames", planned: 1, made: 0, failed: 1, stopped: false, retry: false }),
+    "0 of 1 key frame was saved. 1 failed.",
+  );
+  assert.equal(
+    summarizeBulkFailureRun({ kind: "clips", planned: 2, made: 1, failed: 1, stopped: false, retry: true }),
+    "1 of 2 retried video clips was saved. 1 failed.",
+  );
+  assert.equal(
+    summarizeBulkFailureRun({ kind: "frames", planned: 4, made: 1, failed: 1, stopped: true, retry: false }),
+    "Stopped after 2 of 4 key frames. 1 was saved and 1 failed.",
+  );
+  assert.equal(
+    summarizeBulkFailureRun({ kind: "clips", planned: 3, made: 0, failed: 2, stopped: true, retry: true }),
+    "Stopped after 2 of 3 retried video clips. 0 were saved and 2 failed.",
+  );
 });
 
 test("bulkClipCreditEstimate adds the VideoGen credits for all clips in a run", () => {

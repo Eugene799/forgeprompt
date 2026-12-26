@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Blueprint, SceneFrame } from "@/lib/types";
 import { notifyUsageChanged } from "@/lib/usage-client";
-import type { BulkProgress, BusyState, FrameProviderInfo, MediaSource } from "./types";
+import type { BulkFailure, BulkProgress, BulkResult, BusyState, FrameProviderInfo, MediaSource } from "./types";
 
 export interface StoryboardFramesOptions {
   projectId: string;
@@ -20,10 +20,13 @@ export interface StoryboardFramesState {
   framesError: string;
   frameProvider: FrameProviderInfo | null;
   frameProgress: BulkProgress | null;
+  frameResult: BulkResult | null;
   refreshFrames: () => Promise<void>;
   generateFrame: (sceneId: string, source?: MediaSource) => Promise<boolean>;
   generateMissingFrames: () => Promise<void>;
   generateAllFrames: (sceneIds: string[]) => Promise<void>;
+  retryFailedFrames: () => Promise<void>;
+  dismissFrameResult: () => void;
   stopFrames: () => void;
 }
 
@@ -44,6 +47,7 @@ export function useStoryboardFrames({
   const [framesError, setFramesError] = useState("");
   const [frameProvider, setFrameProvider] = useState<FrameProviderInfo | null>(null);
   const [frameProgress, setFrameProgress] = useState<BulkProgress | null>(null);
+  const [frameResult, setFrameResult] = useState<BulkResult | null>(null);
   const stopRequested = useRef(false);
 
   useEffect(() => {
@@ -140,40 +144,58 @@ export function useStoryboardFrames({
     setFrameProgress((prev) => (prev ? { ...prev, stopping: true } : prev));
   }
 
-  async function runFrames(sceneIds: string[], mode: "missing" | "all"): Promise<void> {
+  function failureFor(sceneId: string, error: string): BulkFailure {
+    const index = blueprint?.scenes.findIndex((scene) => scene.id === sceneId) ?? -1;
+    return {
+      sceneId,
+      sceneNumber: index >= 0 ? index + 1 : 0,
+      title: index >= 0 ? (blueprint?.scenes[index].title ?? "") : "",
+      error,
+    };
+  }
+
+  async function runFrames(sceneIds: string[], mode: "missing" | "all" | "retry"): Promise<void> {
     if (busy !== null || sceneIds.length === 0) return;
     setGenError("");
     setNotice(null);
+    setFrameResult(null);
     stopRequested.current = false;
+    const planned = sceneIds.length;
+    const failed: BulkFailure[] = [];
     let done = 0;
-    setFrameProgress({ done: 0, total: sceneIds.length, stopping: false });
+    let made = 0;
+    setFrameProgress({ done: 0, total: planned, stopping: false });
     try {
-      for (let i = 0; i < sceneIds.length; i++) {
+      for (let i = 0; i < planned; i++) {
         if (stopRequested.current) break;
-        setBusy({ type: "bulk-frames", sceneId: sceneIds[i] });
-        setFrameProgress({ done, total: sceneIds.length, stopping: stopRequested.current });
-        const result = await requestFrame(sceneIds[i]);
-        if (!result.ok) {
-          setGenError(result.error);
-          return;
-        }
+        const sceneId = sceneIds[i];
+        setBusy({ type: "bulk-frames", sceneId });
+        setFrameProgress({ done, total: planned, stopping: stopRequested.current });
+        const result = await requestFrame(sceneId);
         done = i + 1;
-        setFrameProgress({ done, total: sceneIds.length, stopping: stopRequested.current });
+        // One failed scene does not stop the run. Keep its error for the retry list.
+        if (result.ok) made += 1;
+        else failed.push(failureFor(sceneId, result.error));
+        setFrameProgress({ done, total: planned, stopping: stopRequested.current });
       }
-      if (stopRequested.current && done < sceneIds.length) {
+      const stopped = stopRequested.current && done < planned;
+      setFrameResult({ planned, made, failed, stopped, retry: mode === "retry" });
+      if (failed.length > 0) {
+        // The failure banner shows the summary and the Retry button for the failed items.
+      } else if (stopped) {
         setNotice({
           text:
-            done === 0
+            made === 0
               ? "Stopped before the first key frame. No key frames were generated."
-              : `Stopped after ${done} of ${sceneIds.length} key frames. ${done} ${done === 1 ? "was" : "were"} saved with this project.`,
+              : `Stopped after ${made} of ${planned} key frames. ${made} ${made === 1 ? "was" : "were"} saved with this project.`,
           undo: false,
         });
       } else {
         setNotice({
           text: `${
             mode === "missing"
-              ? `${done} missing key ${done === 1 ? "frame was" : "frames were"}`
-              : `${done} key ${done === 1 ? "frame was" : "frames were"}`
+              ? `${made} missing key ${made === 1 ? "frame was" : "frames were"}`
+              : `${made} key ${made === 1 ? "frame was" : "frames were"}`
           } generated and saved with this project.`,
           undo: false,
         });
@@ -201,15 +223,34 @@ export function useStoryboardFrames({
     await runFrames(sceneIds, "all");
   }
 
+  /** Retry only the key frames that failed during the last run. */
+  async function retryFailedFrames(): Promise<void> {
+    if (busy !== null || !blueprint) return;
+    const stillValid = new Set(blueprint.scenes.filter((scene) => scene.imagePrompt.trim()).map((scene) => scene.id));
+    const sceneIds = (frameResult?.failed ?? []).map((item) => item.sceneId).filter((id) => stillValid.has(id));
+    if (sceneIds.length === 0) {
+      setFrameResult(null);
+      return;
+    }
+    await runFrames(sceneIds, "retry");
+  }
+
+  function dismissFrameResult(): void {
+    setFrameResult(null);
+  }
+
   return {
     frames,
     framesError,
     frameProvider,
     frameProgress,
+    frameResult,
     refreshFrames,
     generateFrame,
     generateMissingFrames,
     generateAllFrames,
+    retryFailedFrames,
+    dismissFrameResult,
     stopFrames,
   };
 }

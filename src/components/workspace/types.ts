@@ -27,6 +27,28 @@ export interface BulkProgress {
   stopping: boolean;
 }
 
+/** One scene that failed during a Generate all run. */
+export interface BulkFailure {
+  sceneId: string;
+  /** Scene number when the failure was recorded, or 0 when the scene is gone. */
+  sceneNumber: number;
+  title: string;
+  error: string;
+}
+
+/** Outcome of a Generate all run. The failure banner uses it to retry only the items that failed. */
+export interface BulkResult {
+  /** Items the run was asked to make. */
+  planned: number;
+  /** Items saved by this run. */
+  made: number;
+  failed: BulkFailure[];
+  /** True when Stop ended the run before every item was attempted. */
+  stopped: boolean;
+  /** True for a run that retried earlier failed items. */
+  retry: boolean;
+}
+
 export type RebuildTarget = "all" | "image" | "video";
 
 /** True while the given scene prompt is the one being regenerated. */
@@ -87,17 +109,23 @@ export interface StoryboardPanelProps extends PanelProps {
   framesError: string;
   frameProvider: FrameProviderInfo | null;
   frameProgress: BulkProgress | null;
+  frameResult: BulkResult | null;
   refreshFrames: () => Promise<void>;
   generateFrame: (sceneId: string, source?: MediaSource) => Promise<boolean>;
   generateMissingFrames: () => Promise<void>;
   generateAllFrames: (sceneIds: string[]) => Promise<void>;
+  retryFailedFrames: () => Promise<void>;
+  dismissFrameResult: () => void;
   stopFrames: () => void;
   clips: SceneClip[] | null;
   clipsError: string;
   clipProvider: ClipProviderInfo | null;
   clipProgress: BulkProgress | null;
+  clipResult: BulkResult | null;
   refreshClips: () => Promise<void>;
   generateClip: (sceneId: string, source?: MediaSource, quality?: ClipQuality) => Promise<boolean>;
   generateAllClips: (sceneIds: string[], quality?: ClipQuality) => Promise<void>;
+  retryFailedClips: () => Promise<void>;
+  dismissClipResult: () => void;
   stopClips: () => void;
 }

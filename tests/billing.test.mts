@@ -6,6 +6,7 @@ import {
   PAID_PLANS,
   formatPrice,
   isPaidPlan,
+  monthlyUsageCounts,
   usageLimitMessage,
 } from "../src/lib/plans.ts";
 import {
@@ -24,6 +25,15 @@ function sign(payload: string, timestamp: number, secret: string): string {
   const sig = createHmac("sha256", secret).update(`${timestamp}.${payload}`).digest("hex");
   return `t=${timestamp},v1=${sig}`;
 }
+
+test("monthlyUsageCounts reports used and left units for the current plan", () => {
+  assert.deepEqual(monthlyUsageCounts(3, 5), { used: 3, left: 2, limit: 5 });
+  assert.deepEqual(monthlyUsageCounts(5, 5), { used: 5, left: 0, limit: 5 });
+  assert.deepEqual(monthlyUsageCounts(7, 5), { used: 7, left: 0, limit: 5 });
+  assert.deepEqual(monthlyUsageCounts(0, 0), { used: 0, left: 0, limit: 0 });
+  assert.deepEqual(monthlyUsageCounts(-2, 5), { used: 0, left: 5, limit: 5 });
+  assert.deepEqual(monthlyUsageCounts(Number.NaN, 5), { used: 0, left: 5, limit: 5 });
+});
 
 test("plan limits and prices are consistent", () => {
   assert.deepEqual(PLANS.free.limits, { blueprint: 5, frame: 5, clip: 2 });

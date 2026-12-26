@@ -45,6 +45,30 @@ export function planBulkRun({
   };
 }
 
+/**
+ * Summary sentence for a Generate all run that has failed items.
+ * It says how many items were saved, how many failed, and whether Stop ended the run early.
+ */
+export function summarizeBulkFailureRun(input: {
+  kind: "frames" | "clips";
+  planned: number;
+  made: number;
+  failed: number;
+  stopped: boolean;
+  retry: boolean;
+}): string {
+  const noun = input.kind === "frames" ? "key frame" : "video clip";
+  const safePlanned = Math.max(0, Math.floor(Number.isFinite(input.planned) ? input.planned : 0));
+  const safeMade = Math.min(safePlanned, Math.max(0, Math.floor(Number.isFinite(input.made) ? input.made : 0)));
+  const safeFailed = Math.max(0, Math.floor(Number.isFinite(input.failed) ? input.failed : 0));
+  const label = `${input.retry ? "retried " : ""}${safePlanned === 1 ? noun : `${noun}s`}`;
+  if (input.stopped) {
+    const attempted = Math.min(safePlanned, safeMade + safeFailed);
+    return `Stopped after ${attempted} of ${safePlanned} ${label}. ${safeMade} ${safeMade === 1 ? "was" : "were"} saved and ${safeFailed} failed.`;
+  }
+  return `${safeMade} of ${safePlanned} ${label} ${safeMade === 1 || safePlanned === 1 ? "was" : "were"} saved. ${safeFailed} failed.`;
+}
+
 /** Total estimated VideoGen credits for clips of the given durations and quality. */
 export function bulkClipCreditEstimate(durationsSec: number[], quality: ClipQuality): number {
   return durationsSec.reduce((sum, duration) => sum + clipCreditEstimate(quality, duration), 0);

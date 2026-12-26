@@ -13,8 +13,9 @@ import BulkGeneratePreview, { type BulkPreviewSkipped, type BulkPreviewTarget } 
 import UsageHint from "@/components/UsageHint";
 import { clipDurationForScene, clipPromptForScene } from "@/lib/clip-prompt";
 import { DEFAULT_CLIP_QUALITY, type ClipQuality } from "@/lib/clip-quality";
+import { summarizeBulkFailureRun } from "@/lib/bulk-plan";
 import { downloadMediaZip } from "./media-download";
-import { isRegenerating, type BulkProgress, type StoryboardPanelProps } from "./types";
+import { isRegenerating, type BulkProgress, type BulkResult, type StoryboardPanelProps } from "./types";
 
 /** Keeps the typed text while editing, and only applies a valid number on blur or Enter. */
 function DurationInput({ value, onChange, label }: { value: number; onChange: (seconds: number) => void; label: string }) {
@@ -102,6 +103,58 @@ function BulkProgressBanner({
   );
 }
 
+/** Summary of a Generate all run with failed items, plus a Retry button for only those items. */
+function BulkFailureBanner({
+  result,
+  kind,
+  busy,
+  onRetry,
+  onDismiss,
+}: {
+  result: BulkResult;
+  kind: "frames" | "clips";
+  busy: boolean;
+  onRetry: () => void;
+  onDismiss: () => void;
+}) {
+  const noun = kind === "frames" ? "key frame" : "video clip";
+  const failedCount = result.failed.length;
+  const summary = summarizeBulkFailureRun({
+    kind,
+    planned: result.planned,
+    made: result.made,
+    failed: failedCount,
+    stopped: result.stopped,
+    retry: result.retry,
+  });
+  return (
+    <div
+      role="alert"
+      className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="leading-relaxed font-semibold">⚠️ {summary}</span>
+        <div className="flex shrink-0 flex-wrap gap-1.5">
+          <button type="button" onClick={onRetry} disabled={busy} className="btn btn-primary btn-sm">
+            ↻ Retry {failedCount} failed {failedCount === 1 ? noun : `${noun}s`}
+          </button>
+          <button type="button" onClick={onDismiss} className="btn btn-ghost btn-sm">
+            Dismiss
+          </button>
+        </div>
+      </div>
+      <ul className="mt-2 list-disc space-y-0.5 pl-5 text-[11px] leading-relaxed text-amber-200/90">
+        {result.failed.map((item) => (
+          <li key={item.sceneId}>
+            Scene {item.sceneNumber || "?"}
+            {item.title ? ` “${item.title}”` : ""}: {item.error}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export default function StoryboardPanel({
   project,
   updateBlueprint,
@@ -111,18 +164,24 @@ export default function StoryboardPanel({
   framesError,
   frameProvider,
   frameProgress,
+  frameResult,
   refreshFrames,
   generateFrame,
   generateMissingFrames,
   generateAllFrames,
+  retryFailedFrames,
+  dismissFrameResult,
   stopFrames,
   clips,
   clipsError,
   clipProvider,
   clipProgress,
+  clipResult,
   refreshClips,
   generateClip,
   generateAllClips,
+  retryFailedClips,
+  dismissClipResult,
   stopClips,
   usage,
 }: StoryboardPanelProps) {
@@ -496,12 +555,32 @@ export default function StoryboardPanel({
 
       {frameProgress && <BulkProgressBanner progress={frameProgress} noun="key frame" onStop={stopFrames} />}
 
+      {!frameProgress && frameResult && frameResult.failed.length > 0 && (
+        <BulkFailureBanner
+          result={frameResult}
+          kind="frames"
+          busy={busy !== null}
+          onRetry={() => void retryFailedFrames()}
+          onDismiss={dismissFrameResult}
+        />
+      )}
+
       {clipProgress && (
         <BulkProgressBanner
           progress={clipProgress}
           noun="video clip"
           note="The current clip keeps running if you press Stop."
           onStop={stopClips}
+        />
+      )}
+
+      {!clipProgress && clipResult && clipResult.failed.length > 0 && (
+        <BulkFailureBanner
+          result={clipResult}
+          kind="clips"
+          busy={busy !== null}
+          onRetry={() => void retryFailedClips()}
+          onDismiss={dismissClipResult}
         />
       )}
 

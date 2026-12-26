@@ -68,10 +68,13 @@ export default function ProjectWorkspace({
     framesError,
     frameProvider,
     frameProgress,
+    frameResult,
     refreshFrames,
     generateFrame,
     generateMissingFrames,
     generateAllFrames,
+    retryFailedFrames,
+    dismissFrameResult,
     stopFrames,
   } = useStoryboardFrames({
     projectId: project.id,
@@ -88,9 +91,12 @@ export default function ProjectWorkspace({
     clipsError,
     clipProvider,
     clipProgress,
+    clipResult,
     refreshClips,
     generateClip,
     generateAllClips,
+    retryFailedClips,
+    dismissClipResult,
     stopClips,
   } = useStoryboardClips({
     projectId: project.id,
@@ -513,18 +519,24 @@ export default function ProjectWorkspace({
                 framesError={framesError}
                 frameProvider={frameProvider}
                 frameProgress={frameProgress}
+                frameResult={frameResult}
                 refreshFrames={refreshFrames}
                 generateFrame={generateFrame}
                 generateMissingFrames={generateMissingFrames}
                 generateAllFrames={generateAllFrames}
+                retryFailedFrames={retryFailedFrames}
+                dismissFrameResult={dismissFrameResult}
                 stopFrames={stopFrames}
                 clips={clips}
                 clipsError={clipsError}
                 clipProvider={clipProvider}
                 clipProgress={clipProgress}
+                clipResult={clipResult}
                 refreshClips={refreshClips}
                 generateClip={generateClip}
                 generateAllClips={generateAllClips}
+                retryFailedClips={retryFailedClips}
+                dismissClipResult={dismissClipResult}
                 stopClips={stopClips}
               />
             )}

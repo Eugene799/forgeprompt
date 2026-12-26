@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { monthlyUsageCounts } from "@/lib/plans";
 
 interface UsageCount {
   used: number;
@@ -33,14 +34,15 @@ const USAGE_ROWS = [
 ] as const;
 
 function UsageMeter({ label, usage }: { label: string; usage: UsageCount }) {
-  const percent = usage.limit > 0 ? Math.min(100, Math.round((usage.used / usage.limit) * 100)) : 100;
-  const full = usage.used >= usage.limit;
+  const counts = monthlyUsageCounts(usage.used, usage.limit);
+  const percent = counts.limit > 0 ? Math.min(100, Math.round((counts.used / counts.limit) * 100)) : 100;
+  const full = counts.left === 0;
   return (
     <div>
-      <div className="mb-1 flex items-baseline justify-between gap-2 text-xs">
+      <div className="mb-1 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs">
         <span className="text-slate-300">{label}</span>
         <span className={full ? "font-semibold text-amber-300" : "text-slate-400"}>
-          {usage.used} of {usage.limit} used this month
+          {counts.used} used · {counts.left} left of {counts.limit}
         </span>
       </div>
       <div className="h-2 overflow-hidden rounded-full bg-panel2" role="presentation">
@@ -136,10 +138,20 @@ export default function BillingPanel() {
 
       {data && (
         <>
-          <div className="space-y-3">
-            {USAGE_ROWS.map((row) => (
-              <UsageMeter key={row.key} label={row.label} usage={data.usage[row.key]} />
-            ))}
+          <div
+            role="group"
+            aria-label="Monthly usage summary"
+            className="rounded-xl border border-line bg-black/20 p-4"
+          >
+            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+              <h3 className="text-sm font-semibold text-white">Monthly usage summary</h3>
+              <span className="text-xs text-slate-400">{data.planName} plan</span>
+            </div>
+            <div className="space-y-3">
+              {USAGE_ROWS.map((row) => (
+                <UsageMeter key={row.key} label={row.label} usage={data.usage[row.key]} />
+              ))}
+            </div>
           </div>
 
           {!data.billingEnabled && (
