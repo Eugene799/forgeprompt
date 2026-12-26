@@ -41,7 +41,7 @@ const framePng = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
   "base64",
 );
-const imageRequests: Array<{ prompt: string; size: string; auth: string }> = [];
+const imageRequests: Array<{ prompt: string; aspectRatio: unknown; quality: string; auth: string }> = [];
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -149,10 +149,10 @@ before(async () => {
     "Supabase is not configured. Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY (see .env.example).",
   );
 
-  // Local fake WaveSpeedAI server: the frame tests need no real image key or network call.
+  // Local fake VideoGen server: the frame tests need no real image key or network call.
   imageApi = createHttpServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    if (req.method === "POST" && url.pathname === "/api/v3/wavespeed-ai/z-image/turbo") {
+    if (req.method === "POST" && url.pathname === "/v1/tools/generate-image") {
       let raw = "";
       req.on("data", (chunk) => {
         raw += chunk;
@@ -167,32 +167,41 @@ before(async () => {
         const prompt = String(body.prompt ?? "");
         imageRequests.push({
           prompt,
-          size: String(body.size ?? ""),
+          aspectRatio: body.aspectRatio,
+          quality: String(body.quality ?? ""),
           auth: String(req.headers.authorization ?? ""),
         });
         if (prompt.includes("TRIGGER_RATE_LIMIT")) {
           res.writeHead(429, { "content-type": "application/json" });
-          res.end(JSON.stringify({ code: 429, message: "Too many requests" }));
+          res.end(JSON.stringify({ message: "Too many requests", code: "rate_limited" }));
           return;
         }
         if (prompt.includes("TRIGGER_POLICY")) {
           res.writeHead(400, { "content-type": "application/json" });
-          res.end(JSON.stringify({ code: 400, message: "The prompt violates the content policy." }));
+          res.end(JSON.stringify({ message: "The prompt violates the content policy.", code: "moderation_blocked" }));
           return;
         }
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            code: 200,
-            message: "success",
-            data: {
-              id: `task-${imageRequests.length}`,
-              status: "completed",
-              outputs: [`${imageApiBase}/files/frame.png`],
-            },
-          }),
-        );
+        res.writeHead(202, { "content-type": "application/json" });
+        res.end(JSON.stringify({ toolExecutionId: `vg_tool_${imageRequests.length}` }));
       });
+      return;
+    }
+    if (req.method === "GET" && url.pathname.startsWith("/v1/tools/executions/")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          toolExecutionId: url.pathname.split("/").pop(),
+          status: "succeeded",
+          results: [
+            {
+              fileId: "vg_file_frame",
+              type: "IMAGE",
+              downloadUrl: `${imageApiBase}/files/frame.png`,
+              file: { fileId: "vg_file_frame", downloadSource: { status: "ready", width: 720, height: 1280 } },
+            },
+          ],
+        }),
+      );
       return;
     }
     if (req.method === "GET" && url.pathname === "/files/frame.png") {
@@ -222,10 +231,11 @@ before(async () => {
       NEXT_TELEMETRY_DISABLED: "1",
       // Keep manual checkpoints throttled for the whole test run so the quick second edit stays out of history.
       VERSION_CHECKPOINT_COOLDOWN_MS: "600000",
-      // Storyboard frames use the local fake WaveSpeedAI server.
-      WAVESPEED_API_KEY: "test-wavespeed-key",
-      WAVESPEED_BASE_URL: `${imageApiBase}/api/v3`,
-      WAVESPEED_POLL_MS: "5",
+      // Storyboard frames use the local fake VideoGen server. Stock media stays off.
+      VIDEOGEN_API_KEY: "test-videogen-key",
+      VIDEOGEN_BASE_URL: imageApiBase,
+      VIDEOGEN_IMAGE_POLL_MS: "5",
+      VIDEOGEN_VIDEO_POLL_MS: "5",
       IMAGE_TIMEOUT_MS: "5000",
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -886,11 +896,11 @@ test("project creation and access guards", { timeout: 90_000 }, async (t) => {
     );
     assert.equal((await other.rawGet(`/api/projects/${frameProjectId}/frames/frm_missing/image`)).status, 404);
 
-    // A new project has no frames yet, and the WaveSpeedAI provider is set up.
+    // A new project has no frames yet, and the VideoGen provider is set up.
     const empty = await ownerSession.request(`/api/projects/${frameProjectId}/frames`);
     assert.equal(empty.status, 200, JSON.stringify(empty.body));
     assert.deepEqual(empty.body.frames, []);
-    assert.deepEqual(empty.body.imageProvider, { name: "WaveSpeedAI", configured: true });
+    assert.deepEqual(empty.body.imageProvider, { name: "VideoGen", configured: true });
 
     // Request validation.
     assert.equal(
@@ -934,13 +944,14 @@ test("project creation and access guards", { timeout: 90_000 }, async (t) => {
     assert.equal(frameOne.sceneId, sceneOne.id);
     assert.equal(frameOne.prompt, promptOne);
     assert.equal(frameOne.aspectRatio, "9:16");
-    assert.equal(frameOne.model, "wavespeed-ai/z-image/turbo");
+    assert.equal(frameOne.model, "videogen:standard");
     assert.equal(frameOne.url, `/api/projects/${frameProjectId}/frames/${frameOne.id}/image`);
     assert.equal(generated.body.frames.length, 1);
     assert.equal(imageRequests.length, 1);
     assert.equal(imageRequests[0].prompt, promptOne);
-    assert.equal(imageRequests[0].size, "720*1280");
-    assert.equal(imageRequests[0].auth, "Bearer test-wavespeed-key");
+    assert.deepEqual(imageRequests[0].aspectRatio, { width: 9, height: 16 });
+    assert.equal(imageRequests[0].quality, "STANDARD");
+    assert.equal(imageRequests[0].auth, "Bearer test-videogen-key");
 
     const imageOne = await ownerSession.rawGet(frameOne.url);
     assert.equal(imageOne.status, 200);
@@ -970,8 +981,8 @@ test("project creation and access guards", { timeout: 90_000 }, async (t) => {
     });
     assert.equal(rateLimited.status, 429, JSON.stringify(rateLimited.body));
     assert.equal(rateLimited.body.code, "rate_limit");
-    assert.match(rateLimited.body.error, /WaveSpeedAI usage limit reached/);
-    assert.ok(!String(rateLimited.body.error).includes("test-wavespeed-key"));
+    assert.match(rateLimited.body.error, /VideoGen usage limit reached/);
+    assert.ok(!String(rateLimited.body.error).includes("test-videogen-key"));
 
     const policyBlueprint = structuredClone(ratePatch.body.project.blueprint);
     policyBlueprint.scenes[1].imagePrompt = "TRIGGER_POLICY cinematic storm over the harbor.";
@@ -986,7 +997,7 @@ test("project creation and access guards", { timeout: 90_000 }, async (t) => {
     });
     assert.equal(refused.status, 422, JSON.stringify(refused.body));
     assert.equal(refused.body.code, "blocked");
-    assert.match(refused.body.error, /WaveSpeedAI refused this prompt/);
+    assert.match(refused.body.error, /VideoGen refused this prompt/);
     assert.equal((await ownerSession.request(`/api/projects/${frameProjectId}/frames`)).body.frames.length, 1);
 
     // Scene 2 gets its own frame; scene 1 keeps the same one.

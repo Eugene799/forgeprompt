@@ -53,7 +53,7 @@ beforeEach(() => {
   process.env.CLOUDFLARE_API_TOKEN = "test-cloudflare-token";
   delete process.env.CLOUDFLARE_ACCOUNT_ID;
   delete process.env.CLOUDFLARE_IMAGE_MODEL;
-  delete process.env.WAVESPEED_API_KEY;
+  delete process.env.VIDEOGEN_API_KEY;
   fetchCalls = [];
   globalThis.fetch = realFetch;
 });
@@ -86,6 +86,7 @@ test("sends the Cloudflare request and reads a base64 image", async () => {
 
 test("auto-selects Cloudflare when only its token is set", () => {
   delete process.env.IMAGE_PROVIDER;
+  delete process.env.VIDEOGEN_API_KEY;
   assert.deepEqual(imageProviderInfo(), { name: CLOUDFLARE_IMAGE_PROVIDER_NAME, configured: true });
 });
 

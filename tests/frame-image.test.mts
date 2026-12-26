@@ -6,13 +6,12 @@ import {
   imageProviderConfigured,
   imageProviderInfo,
   ImageProviderError,
-  sizeForAspectRatio,
-  WAVESPEED_DEFAULT_MODEL,
 } from "../src/lib/image.ts";
+import { aspectRatioForVideogen } from "../src/lib/videogen.ts";
 
 /**
- * Unit test for the WaveSpeedAI storyboard frame provider.
- * A local fake HTTP server stands in for WaveSpeedAI, so no API key or network call is needed.
+ * Unit tests for the VideoGen storyboard frame provider.
+ * A local fake HTTP server stands in for VideoGen, so no API key or network call is needed.
  */
 
 const PNG = Buffer.from(
@@ -20,7 +19,17 @@ const PNG = Buffer.from(
   "base64",
 );
 
-type FailMode = "none" | "auth" | "rate" | "policy" | "server" | "failed-task" | "no-output" | "poll-transient" | "missing-task";
+type FailMode =
+  | "none"
+  | "auth"
+  | "rate"
+  | "credits"
+  | "policy"
+  | "server"
+  | "failed-task"
+  | "no-output"
+  | "poll-transient"
+  | "missing-task";
 
 let imageServer: Server;
 let baseUrl = "";
@@ -62,7 +71,7 @@ before(async () => {
       await new Promise((resolve) => setTimeout(resolve, delayMs));
       if (req.destroyed || res.destroyed) return;
     }
-    if (req.method === "POST" && url.pathname === "/api/v3/wavespeed-ai/z-image/turbo") {
+    if (req.method === "POST" && url.pathname === "/v1/tools/generate-image") {
       const raw = await readBody(req);
       let body: Record<string, unknown> = {};
       try {
@@ -73,59 +82,67 @@ before(async () => {
       lastSubmit = body;
       lastAuth = String(req.headers.authorization ?? "");
       if (failMode === "auth") {
-        sendJson(res, 401, { code: 401, message: "Unauthorized" });
+        sendJson(res, 401, { message: "Invalid API key", code: "invalid_api_key" });
         return;
       }
       if (failMode === "rate") {
-        sendJson(res, 429, { code: 429, message: "Too many requests" });
+        sendJson(res, 429, { message: "Too many requests", code: "rate_limited" });
+        return;
+      }
+      if (failMode === "credits") {
+        sendJson(res, 429, { message: "Not enough credits", code: "insufficient_credits" });
         return;
       }
       if (failMode === "policy") {
-        sendJson(res, 400, { code: 400, message: "Your prompt violates the content policy." });
+        sendJson(res, 400, { message: "Your prompt violates the content policy.", code: "moderation_blocked" });
         return;
       }
       if (failMode === "server") {
-        sendJson(res, 503, { code: 503, message: "Service unavailable" });
+        sendJson(res, 503, { message: "Service unavailable", code: "internal_error" });
         return;
       }
-      sendJson(res, 200, {
-        code: 200,
-        message: "success",
-        data: { id: "task-1", status: "created", urls: { get: `${baseUrl}/api/v3/predictions/task-1/result` } },
-      });
+      sendJson(res, 202, { toolExecutionId: "vg_tool_1" });
       return;
     }
-    if (req.method === "GET" && url.pathname === "/api/v3/predictions/task-1/result") {
+    if (req.method === "GET" && url.pathname === "/v1/tools/executions/vg_tool_1") {
       lastAuth = String(req.headers.authorization ?? "");
       pollCount += 1;
       if (failMode === "poll-transient" && pollCount <= 2) {
-        sendJson(res, 503, { code: 503, message: "Temporarily unavailable" });
+        sendJson(res, 503, { message: "Temporarily unavailable" });
         return;
       }
       if (failMode === "missing-task") {
-        sendJson(res, 404, { code: 404, message: "Task not found" });
+        sendJson(res, 404, { message: "Not found", code: "not_found" });
         return;
       }
       if (pollCount < 2) {
-        sendJson(res, 200, { code: 200, message: "success", data: { id: "task-1", status: "processing", outputs: [] } });
+        sendJson(res, 200, { toolExecutionId: "vg_tool_1", status: "running", results: [] });
         return;
       }
       if (failMode === "failed-task") {
         sendJson(res, 200, {
-          code: 200,
-          message: "success",
-          data: { id: "task-1", status: "failed", error: "The model ran out of memory" },
+          toolExecutionId: "vg_tool_1",
+          status: "failed",
+          results: [],
+          error: { message: "The model ran out of memory" },
         });
         return;
       }
       if (failMode === "no-output") {
-        sendJson(res, 200, { code: 200, message: "success", data: { id: "task-1", status: "completed", outputs: [] } });
+        sendJson(res, 200, { toolExecutionId: "vg_tool_1", status: "succeeded", results: [] });
         return;
       }
       sendJson(res, 200, {
-        code: 200,
-        message: "success",
-        data: { id: "task-1", status: "completed", outputs: [`${baseUrl}/files/frame.png`] },
+        toolExecutionId: "vg_tool_1",
+        status: "succeeded",
+        results: [
+          {
+            fileId: "vg_file_1",
+            type: "IMAGE",
+            downloadUrl: `${baseUrl}/files/frame.png`,
+            file: { fileId: "vg_file_1", downloadSource: { status: "ready", width: 720, height: 1280 } },
+          },
+        ],
       });
       return;
     }
@@ -135,7 +152,7 @@ before(async () => {
       res.end(PNG);
       return;
     }
-    sendJson(res, 404, { code: 404, message: "Not found" });
+    sendJson(res, 404, { message: "Not found" });
   });
   await new Promise<void>((resolve) => imageServer.listen(0, "127.0.0.1", () => resolve()));
   const address = imageServer.address();
@@ -156,30 +173,32 @@ beforeEach(() => {
   lastSubmit = null;
   lastAuth = "";
   fileAuth = "";
-  process.env.WAVESPEED_API_KEY = "test-key";
-  process.env.WAVESPEED_BASE_URL = `${baseUrl}/api/v3`;
-  process.env.WAVESPEED_POLL_MS = "5";
+  process.env.VIDEOGEN_API_KEY = "test-key";
+  process.env.VIDEOGEN_BASE_URL = baseUrl;
+  process.env.VIDEOGEN_IMAGE_POLL_MS = "5";
   process.env.IMAGE_TIMEOUT_MS = "5000";
-  delete process.env.WAVESPEED_MODEL;
+  delete process.env.VIDEOGEN_IMAGE_QUALITY;
+  delete process.env.IMAGE_PROVIDER;
+  delete process.env.CLOUDFLARE_API_TOKEN;
 });
 
 test("reports when the image provider is not set up", async () => {
-  delete process.env.WAVESPEED_API_KEY;
+  delete process.env.VIDEOGEN_API_KEY;
   assert.equal(imageProviderConfigured(), false);
-  assert.deepEqual(imageProviderInfo(), { name: "WaveSpeedAI", configured: false });
+  assert.deepEqual(imageProviderInfo(), { name: "VideoGen", configured: false });
   await expectImageError("A lighthouse in a storm", (err) => {
     assert.equal(err.code, "not_configured");
     assert.equal(err.httpStatus, 503);
-    assert.match(err.message, /WAVESPEED_API_KEY/);
+    assert.match(err.message, /VIDEOGEN_API_KEY/);
   });
   assert.equal(lastSubmit, null, "no request is sent without a key");
 });
 
-test("maps each aspect ratio to a valid WaveSpeedAI size", () => {
-  assert.equal(sizeForAspectRatio("16:9"), "1280*720");
-  assert.equal(sizeForAspectRatio("9:16"), "720*1280");
-  assert.equal(sizeForAspectRatio("1:1"), "1024*1024");
-  assert.equal(sizeForAspectRatio("4:3"), "1280*720");
+test("maps each aspect ratio to a VideoGen width:height pair", () => {
+  assert.deepEqual(aspectRatioForVideogen("16:9"), { width: 16, height: 9 });
+  assert.deepEqual(aspectRatioForVideogen("9:16"), { width: 9, height: 16 });
+  assert.deepEqual(aspectRatioForVideogen("1:1"), { width: 1, height: 1 });
+  assert.deepEqual(aspectRatioForVideogen("4:3"), { width: 16, height: 9 });
 });
 
 test("submits the scene image prompt, polls, and downloads the image bytes", async () => {
@@ -188,15 +207,14 @@ test("submits the scene image prompt, polls, and downloads the image bytes", asy
     aspectRatio: "9:16",
   });
   assert.equal(result.mimeType, "image/png");
-  assert.equal(result.model, WAVESPEED_DEFAULT_MODEL);
-  assert.equal(result.provider, "wavespeed");
+  assert.equal(result.model, "videogen:standard");
+  assert.equal(result.provider, "videogen");
   assert.ok(Buffer.from(result.bytes).equals(PNG));
   assert.ok(pollCount >= 2, "the provider is polled until the task completes");
   assert.deepEqual(lastSubmit, {
     prompt: "A lighthouse beam cuts through a storm at dusk.",
-    size: "720*1280",
-    output_format: "jpeg",
-    enable_sync_mode: true,
+    aspectRatio: { width: 9, height: 16 },
+    quality: "STANDARD",
   });
   assert.equal(lastAuth, "Bearer test-key");
   assert.equal(fileAuth, "", "the API key is not sent to the image download host");
@@ -216,8 +234,8 @@ test("turns an auth failure into a clear message that names the key setting", as
   await expectImageError("A stormy sea", (err) => {
     assert.equal(err.code, "auth");
     assert.equal(err.httpStatus, 502);
-    assert.match(err.message, /WaveSpeedAI rejected the API key/);
-    assert.match(err.message, /WAVESPEED_API_KEY/);
+    assert.match(err.message, /VideoGen rejected the API key/);
+    assert.match(err.message, /VIDEOGEN_API_KEY/);
     assert.ok(!err.message.includes("test-key"));
   });
 });
@@ -227,8 +245,17 @@ test("turns a rate limit into a clear retry message", async () => {
   await expectImageError("A stormy sea", (err) => {
     assert.equal(err.code, "rate_limit");
     assert.equal(err.httpStatus, 429);
-    assert.match(err.message, /WaveSpeedAI usage limit reached/);
+    assert.match(err.message, /VideoGen usage limit reached/);
     assert.ok(!err.message.includes("test-key"));
+  });
+});
+
+test("turns an out-of-credit reply into a clear plan message", async () => {
+  failMode = "credits";
+  await expectImageError("A stormy sea", (err) => {
+    assert.equal(err.code, "plan");
+    assert.equal(err.httpStatus, 502);
+    assert.match(err.message, /no credit for this frame/);
   });
 });
 
@@ -237,7 +264,7 @@ test("turns a content policy refusal into a clear prompt message", async () => {
   await expectImageError("A stormy sea", (err) => {
     assert.equal(err.code, "blocked");
     assert.equal(err.httpStatus, 422);
-    assert.match(err.message, /WaveSpeedAI refused this prompt/);
+    assert.match(err.message, /VideoGen refused this prompt/);
   });
 });
 
@@ -246,16 +273,16 @@ test("turns a provider server error into a clear message", async () => {
   await expectImageError("A stormy sea", (err) => {
     assert.equal(err.code, "server");
     assert.equal(err.httpStatus, 502);
-    assert.match(err.message, /WaveSpeedAI had a server error \(HTTP 503\)/);
+    assert.match(err.message, /VideoGen had a server error \(HTTP 503\)/);
   });
 });
 
-test("reports a failed task with its task id and detail", async () => {
+test("reports a failed task with its detail", async () => {
   failMode = "failed-task";
   await expectImageError("A stormy sea", (err) => {
     assert.equal(err.code, "server");
     assert.equal(err.httpStatus, 502);
-    assert.match(err.message, /WaveSpeedAI could not generate this frame \(task task-1\): The model ran out of memory/);
+    assert.match(err.message, /VideoGen could not generate this frame: The model ran out of memory/);
   });
 });
 
@@ -274,7 +301,7 @@ test("stops waiting with a clear timeout message", async () => {
   await expectImageError("A stormy sea", (err) => {
     assert.equal(err.code, "timeout");
     assert.equal(err.httpStatus, 504);
-    assert.match(err.message, /WaveSpeedAI did not finish in time/);
+    assert.match(err.message, /VideoGen did not finish in time/);
   });
 });
 
@@ -285,12 +312,11 @@ test("keeps polling through temporary provider errors", async () => {
   assert.equal(pollCount, 3, "two temporary errors are retried until the result arrives");
 });
 
-test("explains a missing result task instead of blaming the model name", async () => {
+test("explains a missing execution instead of blaming the account", async () => {
   failMode = "missing-task";
   await expectImageError("A stormy sea", (err) => {
     assert.equal(err.code, "bad_reply");
     assert.equal(err.httpStatus, 502);
-    assert.match(err.message, /could not find the result for task task-1/);
-    assert.ok(!/image model/.test(err.message));
+    assert.match(err.message, /could not find the result for task vg_tool_1/);
   });
 });

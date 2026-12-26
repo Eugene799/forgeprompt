@@ -1,31 +1,38 @@
 import type { AspectRatio } from "./types";
+import {
+  VIDEOGEN_PROVIDER_NAME,
+  aspectRatioForVideogen,
+  executionDownloadUrl,
+  executionErrorMessage,
+  hasPolicyWords,
+  mapVideoGenHttpError,
+  readVideoGenErrorDetail,
+  shortDetail,
+  videogenApiKey,
+  videogenBaseUrl,
+  videogenPollMs,
+  videogenQuality,
+  videogenTimeoutMs,
+  type VideoGenErrorBody,
+  type VideoGenExecution,
+  type VideoGenFailureCode,
+} from "./videogen.ts";
 
 /**
- * Storyboard frame image provider: WaveSpeedAI.
+ * Storyboard frame image provider: VideoGen (AI) or Cloudflare Workers AI.
  *
- * This module is server-only. It reads WAVESPEED_API_KEY from the server
- * environment and sends it to https://api.wavespeed.ai as an Authorization header.
+ * This module is server-only. It reads VIDEOGEN_API_KEY from the server
+ * environment and sends it only to https://api.videogen.io as an Authorization header.
  * Never import this file from a "use client" component.
  *
- * Flow: submit one text-to-image task, wait for the result (sync reply or polling),
- * then download the image bytes so the app can save them in Supabase Storage.
- * Every failure becomes an ImageProviderError with a short, safe message for the user.
+ * Flow: submit one generate-image tool call, poll the tool execution until it
+ * finishes, then download the image bytes so the app can save them in Supabase
+ * Storage. Every failure becomes an ImageProviderError with a short, safe message.
  */
 
-export type ImageProvider = "wavespeed" | "cloudflare";
+export type ImageProvider = "videogen" | "cloudflare";
 
-export type ImageErrorCode =
-  | "not_configured"
-  | "auth"
-  | "plan"
-  | "model_not_found"
-  | "rate_limit"
-  | "blocked"
-  | "bad_request"
-  | "timeout"
-  | "network"
-  | "bad_reply"
-  | "server";
+export type ImageErrorCode = VideoGenFailureCode;
 
 /** A failure from the image provider. The message is safe to show to the user. */
 export class ImageProviderError extends Error {
@@ -33,7 +40,7 @@ export class ImageProviderError extends Error {
   readonly code: ImageErrorCode;
   readonly httpStatus: number;
 
-  constructor(message: string, code: ImageErrorCode, httpStatus = 502, provider: ImageProvider = "wavespeed") {
+  constructor(message: string, code: ImageErrorCode, httpStatus = 502, provider: ImageProvider = "videogen") {
     super(message);
     this.name = "ImageProviderError";
     this.provider = provider;
@@ -42,49 +49,11 @@ export class ImageProviderError extends Error {
   }
 }
 
-export const IMAGE_PROVIDER_NAME = "WaveSpeedAI";
+export const IMAGE_PROVIDER_NAME = VIDEOGEN_PROVIDER_NAME;
 export const CLOUDFLARE_IMAGE_PROVIDER_NAME = "Cloudflare Workers AI";
 export const CLOUDFLARE_DEFAULT_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 export const CLOUDFLARE_DEFAULT_ACCOUNT_ID = "c90c05618514fcf4806369023473a1cc";
-export const WAVESPEED_DEFAULT_MODEL = "wavespeed-ai/z-image/turbo";
-export const WAVESPEED_DEFAULT_BASE_URL = "https://api.wavespeed.ai/api/v3";
 export const MAX_FRAME_BYTES = 10 * 1024 * 1024;
-
-interface WaveSpeedData {
-  id?: string;
-  status?: string;
-  outputs?: unknown[];
-  urls?: { get?: string };
-  error?: string;
-}
-
-interface WaveSpeedEnvelope {
-  code?: number;
-  message?: string;
-  data?: WaveSpeedData | null;
-}
-
-function apiKey(): string | undefined {
-  return (process.env.WAVESPEED_API_KEY || "").trim() || undefined;
-}
-
-function imageModel(): string {
-  return (process.env.WAVESPEED_MODEL || "").trim() || WAVESPEED_DEFAULT_MODEL;
-}
-
-function apiBase(): string {
-  return ((process.env.WAVESPEED_BASE_URL || "").trim() || WAVESPEED_DEFAULT_BASE_URL).replace(/\/+$/, "");
-}
-
-function pollMs(): number {
-  const n = Number(process.env.WAVESPEED_POLL_MS);
-  return Number.isFinite(n) && n >= 5 ? Math.floor(n) : 2000;
-}
-
-function overallTimeoutMs(): number {
-  const n = Number(process.env.IMAGE_TIMEOUT_MS);
-  return Number.isFinite(n) && n >= 100 ? Math.floor(n) : 120_000;
-}
 
 function cloudflareToken(): string | undefined {
   return (process.env.CLOUDFLARE_API_TOKEN || "").trim() || undefined;
@@ -100,9 +69,9 @@ function cloudflareModel(): string {
 
 function preferredProvider(): ImageProvider {
   const pref = (process.env.IMAGE_PROVIDER || "").trim().toLowerCase();
-  if (pref === "cloudflare" || pref === "wavespeed") return pref;
-  if (apiKey()) return "wavespeed";
-  return cloudflareToken() ? "cloudflare" : "wavespeed";
+  if (pref === "cloudflare" || pref === "videogen") return pref;
+  if (videogenApiKey()) return "videogen";
+  return cloudflareToken() ? "cloudflare" : "videogen";
 }
 
 function activeProviderName(provider: ImageProvider): string {
@@ -113,7 +82,7 @@ function activeProviderName(provider: ImageProvider): string {
 export function imageProviderConfigured(): boolean {
   const provider = preferredProvider();
   if (provider === "cloudflare") return Boolean(cloudflareToken());
-  return Boolean(apiKey());
+  return Boolean(videogenApiKey());
 }
 
 /** Provider label and setup state for the Storyboard tab. */
@@ -122,145 +91,44 @@ export function imageProviderInfo(): { name: string; configured: boolean } {
   return { name: activeProviderName(provider), configured: imageProviderConfigured() };
 }
 
-/** Maps a project aspect ratio to a WaveSpeedAI size string (width*height). */
-export function sizeForAspectRatio(aspectRatio: AspectRatio | string): string {
-  if (aspectRatio === "9:16") return "720*1280";
-  if (aspectRatio === "1:1") return "1024*1024";
-  return "1280*720";
-}
-
-function shortDetail(text: string): string {
-  const clean = text.replace(/\s+/g, " ").trim();
-  return clean.length > 160 ? `${clean.slice(0, 159)}…` : clean;
-}
-
-function hasPolicyWords(text: string): boolean {
-  return /content\s*policy|safety|nsfw|sexual|violen|abusive|moderation|blocked|sensitive|prohibited|not allowed/i.test(text);
-}
-
-function timeoutError(provider: ImageProvider = "wavespeed"): ImageProviderError {
-  const name = provider === "cloudflare" ? CLOUDFLARE_IMAGE_PROVIDER_NAME : IMAGE_PROVIDER_NAME;
+function timeoutError(provider: ImageProvider = "videogen"): ImageProviderError {
+  const name = activeProviderName(provider);
   return new ImageProviderError(`${name} did not finish in time. Try again.`, "timeout", 504, provider);
 }
 
-function errorFor(status: number, body: WaveSpeedEnvelope | null, model: string): ImageProviderError {
-  const name = IMAGE_PROVIDER_NAME;
-  const detail = shortDetail(
-    typeof body?.message === "string"
-      ? body.message
-      : typeof body?.data?.error === "string"
-        ? body.data.error
-        : "",
-  );
-  if (status === 400 || status === 422) {
-    if (hasPolicyWords(detail)) {
-      return new ImageProviderError(`${name} refused this prompt. Change the scene image prompt and try again.`, "blocked", 422);
-    }
+function cloudflareError(status: number, detail: string): ImageProviderError {
+  if (status === 401 || status === 403) {
     return new ImageProviderError(
-      detail
-        ? `${name} rejected the frame request: ${detail}`
-        : `${name} rejected the frame request. Shorten or change the scene image prompt, then try again.`,
-      "bad_request",
-      400,
-    );
-  }
-  if (status === 401) {
-    return new ImageProviderError(`${name} rejected the API key. Check WAVESPEED_API_KEY in your project secrets.`, "auth", 502);
-  }
-  if (status === 402) {
-    return new ImageProviderError(
-      `${name} says your account has no credit for this image. Add credit to your ${name} account, then try again.`,
-      "plan",
-      502,
-    );
-  }
-  if (status === 403) {
-    if (/credit|balance|plan|quota|subscription|billing/i.test(detail)) {
-      return new ImageProviderError(
-        `${name} says your account cannot pay for this image. Check your ${name} plan or credit, then try again.`,
-        "plan",
-        502,
-      );
-    }
-    return new ImageProviderError(
-      `${name} refused the request for this account. Check WAVESPEED_API_KEY and your ${name} account.`,
+      `${CLOUDFLARE_IMAGE_PROVIDER_NAME} rejected the API token. Check CLOUDFLARE_API_TOKEN in your project secrets.`,
       "auth",
       502,
-    );
-  }
-  if (status === 404) {
-    return new ImageProviderError(
-      `${name} could not find the image model "${model}". Check WAVESPEED_MODEL in your project secrets.`,
-      "model_not_found",
-      502,
+      "cloudflare",
     );
   }
   if (status === 429) {
-    return new ImageProviderError(`${name} usage limit reached. Wait a moment, then try again.`, "rate_limit", 429);
+    return new ImageProviderError(
+      `${CLOUDFLARE_IMAGE_PROVIDER_NAME} usage limit reached. Wait a moment, then try again.`,
+      "rate_limit",
+      429,
+      "cloudflare",
+    );
   }
-  if (status >= 500) {
-    return new ImageProviderError(`${name} had a server error (HTTP ${status}). Try again in a moment.`, "server", 502);
+  if (/nsfw|safety|content.?policy|blocked/i.test(detail)) {
+    return new ImageProviderError(
+      `${CLOUDFLARE_IMAGE_PROVIDER_NAME} refused this prompt. Change the scene image prompt and try again.`,
+      "blocked",
+      422,
+      "cloudflare",
+    );
   }
   return new ImageProviderError(
-    `${name} request failed (HTTP ${status})${detail ? `: ${detail}` : "."}`,
+    detail
+      ? `${CLOUDFLARE_IMAGE_PROVIDER_NAME} request failed: ${detail}`
+      : `${CLOUDFLARE_IMAGE_PROVIDER_NAME} request failed (HTTP ${status}). Try again.`,
     "server",
     502,
+    "cloudflare",
   );
-}
-
-async function readEnvelope(res: Response): Promise<WaveSpeedEnvelope | null> {
-  try {
-    return (await res.json()) as WaveSpeedEnvelope;
-  } catch {
-    return null;
-  }
-}
-
-function readData(body: WaveSpeedEnvelope | null): WaveSpeedData {
-  const data = body?.data;
-  if (!data || typeof data !== "object") {
-    throw new ImageProviderError(
-      `${IMAGE_PROVIDER_NAME} returned a reply that could not be read. Try again.`,
-      "bad_reply",
-      502,
-    );
-  }
-  return data;
-}
-
-/** One result poll. Temporary failures are reported, not thrown, so the poll loop can retry them. */
-async function pollOnce(
-  url: string,
-  headers: HeadersInit,
-  signal: AbortSignal,
-): Promise<{ offline: true } | { offline: false; status: number; body: WaveSpeedEnvelope | null }> {
-  let res: Response;
-  try {
-    res = await fetch(url, { method: "GET", headers, signal, cache: "no-store" });
-  } catch {
-    if (signal.aborted) throw timeoutError();
-    return { offline: true };
-  }
-  const body = await readEnvelope(res);
-  return { offline: false, status: res.status, body };
-}
-
-/** Sends one request and turns transport and HTTP failures into clear provider errors. */
-async function send(url: string, init: RequestInit, signal: AbortSignal): Promise<{ res: Response; body: WaveSpeedEnvelope | null }> {
-  let res: Response;
-  try {
-    res = await fetch(url, { ...init, signal, cache: "no-store" });
-  } catch {
-    if (signal.aborted) throw timeoutError();
-    throw new ImageProviderError(
-      `Could not reach ${IMAGE_PROVIDER_NAME}. Check your network connection and try again.`,
-      "network",
-      502,
-    );
-  }
-  const body = await readEnvelope(res);
-  if (!res.ok) throw errorFor(res.status, body, imageModel());
-  return { res, body };
 }
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
@@ -279,37 +147,6 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
     }
     signal.addEventListener("abort", onAbort, { once: true });
   });
-}
-
-function firstOutputUrl(outputs: unknown[]): string {
-  for (const item of outputs) {
-    if (typeof item === "string" && /^https?:\/\//i.test(item)) return item;
-    if (item && typeof item === "object") {
-      const obj = item as Record<string, unknown>;
-      for (const key of ["url", "image", "output"]) {
-        const value = obj[key];
-        if (typeof value === "string" && /^https?:\/\//i.test(value)) return value;
-      }
-    }
-  }
-  return "";
-}
-
-function taskFailed(status: string, detail: string | undefined, taskId: string): ImageProviderError {
-  const name = IMAGE_PROVIDER_NAME;
-  const text = shortDetail(detail || "");
-  if (hasPolicyWords(text)) {
-    return new ImageProviderError(`${name} refused this prompt. Change the scene image prompt and try again.`, "blocked", 422);
-  }
-  const idText = taskId ? ` (task ${taskId})` : "";
-  if (status === "timeout") {
-    return new ImageProviderError(`${name} timed out while making this frame${idText}. Try again.`, "timeout", 504);
-  }
-  return new ImageProviderError(
-    `${name} could not generate this frame${idText}${text ? `: ${text}` : ""}. Try again.`,
-    "server",
-    502,
-  );
 }
 
 const ALLOWED_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -389,41 +226,6 @@ export interface FrameImageResult {
   provider: ImageProvider;
 }
 
-function cloudflareError(status: number, detail: string): ImageProviderError {
-  if (status === 401 || status === 403) {
-    return new ImageProviderError(
-      `${CLOUDFLARE_IMAGE_PROVIDER_NAME} rejected the API token. Check CLOUDFLARE_API_TOKEN in your project secrets.`,
-      "auth",
-      502,
-      "cloudflare",
-    );
-  }
-  if (status === 429) {
-    return new ImageProviderError(
-      `${CLOUDFLARE_IMAGE_PROVIDER_NAME} usage limit reached. Wait a moment, then try again.`,
-      "rate_limit",
-      429,
-      "cloudflare",
-    );
-  }
-  if (/nsfw|safety|content.?policy|blocked/i.test(detail)) {
-    return new ImageProviderError(
-      `${CLOUDFLARE_IMAGE_PROVIDER_NAME} refused this prompt. Change the scene image prompt and try again.`,
-      "blocked",
-      422,
-      "cloudflare",
-    );
-  }
-  return new ImageProviderError(
-    detail
-      ? `${CLOUDFLARE_IMAGE_PROVIDER_NAME} request failed: ${detail}`
-      : `${CLOUDFLARE_IMAGE_PROVIDER_NAME} request failed (HTTP ${status}). Try again.`,
-    "server",
-    502,
-    "cloudflare",
-  );
-}
-
 async function generateFrameImageCloudflare(input: FrameImageInput, prompt: string): Promise<FrameImageResult> {
   const token = cloudflareToken();
   if (!token) {
@@ -436,8 +238,9 @@ async function generateFrameImageCloudflare(input: FrameImageInput, prompt: stri
   }
   const accountId = cloudflareAccountId();
   const model = cloudflareModel();
+  const timeoutMs = videogenTimeoutMs("IMAGE_TIMEOUT_MS", 120_000);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), overallTimeoutMs());
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${model}`;
@@ -469,7 +272,11 @@ async function generateFrameImageCloudflare(input: FrameImageInput, prompt: stri
     // Some Cloudflare endpoints (and the integration wrapper) return base64 JSON.
     if (contentType.includes("application/json")) {
       let json: any = null;
-      try { json = await res.json(); } catch { json = null; }
+      try {
+        json = await res.json();
+      } catch {
+        json = null;
+      }
       if (!res.ok) {
         throw cloudflareError(res.status, responseDetail(json));
       }
@@ -480,7 +287,11 @@ async function generateFrameImageCloudflare(input: FrameImageInput, prompt: stri
         "";
       if (b64) {
         let binary: string;
-        try { binary = atob(b64); } catch { binary = ""; }
+        try {
+          binary = atob(b64);
+        } catch {
+          binary = "";
+        }
         if (binary) {
           const bytes = new Uint8Array(binary.length);
           for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
@@ -532,7 +343,178 @@ async function generateFrameImageCloudflare(input: FrameImageInput, prompt: stri
   }
 }
 
+async function generateFrameImageVideoGen(input: FrameImageInput, prompt: string): Promise<FrameImageResult> {
+  const key = videogenApiKey();
+  if (!key) {
+    throw new ImageProviderError(
+      "Frame generation is not set up yet. Add VIDEOGEN_API_KEY to your project secrets, then try again.",
+      "not_configured",
+      503,
+      "videogen",
+    );
+  }
+  const base = videogenBaseUrl();
+  const quality = videogenQuality("VIDEOGEN_IMAGE_QUALITY");
+  const model = `videogen:${quality.toLowerCase()}`;
+  const pollMs = videogenPollMs("VIDEOGEN_IMAGE_POLL_MS", 2500);
+  const timeoutMs = videogenTimeoutMs("IMAGE_TIMEOUT_MS", 180_000);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const headers = {
+    Authorization: `Bearer ${key}`,
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  const name = VIDEOGEN_PROVIDER_NAME;
 
+  const readBody = async (res: Response): Promise<VideoGenErrorBody | null> => {
+    try {
+      return (await res.json()) as VideoGenErrorBody;
+    } catch {
+      return null;
+    }
+  };
+
+  const send = async (
+    url: string,
+    init: RequestInit,
+  ): Promise<{ status: number; ok: boolean; body: (VideoGenErrorBody & VideoGenExecution) | null }> => {
+    let res: Response;
+    try {
+      res = await fetch(url, { ...init, signal: controller.signal, cache: "no-store" });
+    } catch {
+      if (controller.signal.aborted) throw timeoutError("videogen");
+      throw new ImageProviderError(
+        `Could not reach ${name}. Check your network connection and try again.`,
+        "network",
+        502,
+        "videogen",
+      );
+    }
+    const body = (await readBody(res)) as (VideoGenErrorBody & VideoGenExecution) | null;
+    return { status: res.status, ok: res.ok, body };
+  };
+
+  try {
+    const submit = await send(`${base}/v1/tools/generate-image`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        prompt,
+        aspectRatio: aspectRatioForVideogen(input.aspectRatio),
+        quality,
+      }),
+    });
+    if (!submit.ok) {
+      const failure = mapVideoGenHttpError(submit.status, submit.body, "image");
+      throw new ImageProviderError(failure.message, failure.code, failure.httpStatus, "videogen");
+    }
+    const executionId =
+      submit.body && typeof submit.body.toolExecutionId === "string" ? submit.body.toolExecutionId : "";
+    if (!executionId) {
+      throw new ImageProviderError(`${name} did not return a task ID. Try again.`, "bad_reply", 502, "videogen");
+    }
+
+    let execution: VideoGenExecution | null = submit.body;
+    let delay = pollMs;
+    for (;;) {
+      const status = typeof execution?.status === "string" ? execution.status : "";
+      if (status === "succeeded") break;
+      if (status === "failed" || status === "cancelled") {
+        const detail = executionErrorMessage(execution);
+        if (hasPolicyWords(detail)) {
+          throw new ImageProviderError(
+            `${name} refused this prompt. Change the scene image prompt and try again.`,
+            "blocked",
+            422,
+            "videogen",
+          );
+        }
+        throw new ImageProviderError(
+          `${name} could not generate this frame${detail ? `: ${detail}` : "."} Try again.`,
+          "server",
+          502,
+          "videogen",
+        );
+      }
+      await wait(delay, controller.signal);
+      const poll = await send(`${base}/v1/tools/executions/${encodeURIComponent(executionId)}`, {
+        method: "GET",
+        headers,
+      });
+      if (!poll.ok) {
+        if (poll.status === 429 || poll.status >= 500) {
+          // Keep polling through rate limits and server hiccups.
+          delay = Math.min(delay * 2, 15_000);
+          continue;
+        }
+        if (poll.status === 404) {
+          throw new ImageProviderError(
+            `${name} could not find the result for task ${executionId}. Try generating the frame again.`,
+            "bad_reply",
+            502,
+            "videogen",
+          );
+        }
+        const failure = mapVideoGenHttpError(poll.status, poll.body, "image");
+        throw new ImageProviderError(failure.message, failure.code, failure.httpStatus, "videogen");
+      }
+      execution = poll.body;
+      delay = pollMs;
+    }
+
+    const { url: outputUrl } = executionDownloadUrl(execution);
+    if (!outputUrl) {
+      throw new ImageProviderError(`${name} finished without an image. Try again.`, "bad_reply", 502, "videogen");
+    }
+
+    let res: Response;
+    try {
+      // The output link is signed, so the API key is not sent to the file host.
+      res = await fetch(outputUrl, { signal: controller.signal, cache: "no-store" });
+    } catch {
+      if (controller.signal.aborted) throw timeoutError("videogen");
+      throw new ImageProviderError(
+        `${name} made the image, but it could not be downloaded. Try again.`,
+        "network",
+        502,
+        "videogen",
+      );
+    }
+    if (!res.ok) {
+      throw new ImageProviderError(
+        `${name} made the image, but it could not be downloaded (HTTP ${res.status}). Try again.`,
+        "bad_reply",
+        502,
+        "videogen",
+      );
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await res.arrayBuffer());
+    } catch {
+      if (controller.signal.aborted) throw timeoutError("videogen");
+      throw new ImageProviderError(
+        `${name} made the image, but it could not be downloaded. Try again.`,
+        "network",
+        502,
+        "videogen",
+      );
+    }
+    return { ...readImageBytes(bytes, res.headers.get("content-type"), "videogen"), model, provider: "videogen" };
+  } catch (err) {
+    if (err instanceof ImageProviderError) throw err;
+    if (controller.signal.aborted) throw timeoutError("videogen");
+    throw new ImageProviderError(
+      `${name} request failed: ${err instanceof Error && err.message ? shortDetail(err.message) : "unknown error"}`,
+      "server",
+      502,
+      "videogen",
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Makes one image from a scene image prompt and returns the bytes.
@@ -548,130 +530,8 @@ export async function generateFrameImage(input: FrameImageInput): Promise<FrameI
   if (provider === "cloudflare") {
     return generateFrameImageCloudflare(input, prompt);
   }
-
-  const key = apiKey();
-  if (!key) {
-    throw new ImageProviderError(
-      "Frame generation is not set up yet. Add WAVESPEED_API_KEY to your project secrets, then try again.",
-      "not_configured",
-      503,
-      "wavespeed",
-    );
-  }
-
-  const model = imageModel();
-  const base = apiBase();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), overallTimeoutMs());
-  const headers = {
-    Authorization: `Bearer ${key}`,
-    "Content-Type": "application/json",
-    Accept: "application/json",
-  };
-
-  try {
-    const submit = await send(
-      `${base}/${model}`,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          prompt,
-          size: sizeForAspectRatio(input.aspectRatio),
-          output_format: "jpeg",
-          enable_sync_mode: true,
-        }),
-      },
-      controller.signal,
-    );
-
-    let data = readData(submit.body);
-    let status = typeof data.status === "string" ? data.status : "";
-    let outputs = Array.isArray(data.outputs) ? data.outputs : [];
-    const taskId = typeof data.id === "string" ? data.id : "";
-    const resultUrl =
-      typeof data.urls?.get === "string" && data.urls.get
-        ? data.urls.get
-        : taskId
-          ? `${base}/predictions/${encodeURIComponent(taskId)}/result`
-          : "";
-
-    let delay = pollMs();
-    while (status !== "completed") {
-      if (status === "failed" || status === "cancelled" || status === "timeout" || status === "deleted") {
-        throw taskFailed(status, data.error, taskId);
-      }
-      if (!resultUrl) {
-        throw new ImageProviderError(`${IMAGE_PROVIDER_NAME} did not return a task ID. Try again.`, "bad_reply", 502);
-      }
-      await wait(delay, controller.signal);
-      const poll = await pollOnce(resultUrl, headers, controller.signal);
-      if (poll.offline || poll.status === 429 || poll.status >= 500) {
-        // WaveSpeedAI asks clients to keep polling through rate limits, 5xx errors, and dropped connections.
-        delay = Math.min(delay * 2, 10_000);
-        continue;
-      }
-      if (poll.status < 200 || poll.status >= 300) {
-        if (poll.status === 404) {
-          throw new ImageProviderError(
-            `${IMAGE_PROVIDER_NAME} could not find the result for task ${taskId || "(unknown)"}. Try generating the frame again.`,
-            "bad_reply",
-            502,
-          );
-        }
-        throw errorFor(poll.status, poll.body, model);
-      }
-      data = readData(poll.body);
-      status = typeof data.status === "string" ? data.status : "";
-      outputs = Array.isArray(data.outputs) ? data.outputs : [];
-      delay = pollMs();
-    }
-
-    const outputUrl = firstOutputUrl(outputs);
-    if (!outputUrl) {
-      throw new ImageProviderError(`${IMAGE_PROVIDER_NAME} finished without an image. Try again.`, "bad_reply", 502);
-    }
-
-    let res: Response;
-    try {
-      // The output link is pre-signed, so the API key is not sent to the file host.
-      res = await fetch(outputUrl, { signal: controller.signal, cache: "no-store" });
-    } catch {
-      if (controller.signal.aborted) throw timeoutError();
-      throw new ImageProviderError(
-        `${IMAGE_PROVIDER_NAME} made the image, but it could not be downloaded. Try again.`,
-        "network",
-        502,
-      );
-    }
-    if (!res.ok) {
-      throw new ImageProviderError(
-        `${IMAGE_PROVIDER_NAME} made the image, but it could not be downloaded (HTTP ${res.status}). Try again.`,
-        "bad_reply",
-        502,
-      );
-    }
-    let bytes: Uint8Array;
-    try {
-      bytes = new Uint8Array(await res.arrayBuffer());
-    } catch {
-      if (controller.signal.aborted) throw timeoutError();
-      throw new ImageProviderError(
-        `${IMAGE_PROVIDER_NAME} made the image, but it could not be downloaded. Try again.`,
-        "network",
-        502,
-      );
-    }
-    return { ...readImageBytes(bytes, res.headers.get("content-type"), "wavespeed"), model, provider: "wavespeed" };
-  } catch (err) {
-    if (err instanceof ImageProviderError) throw err;
-    if (controller.signal.aborted) throw timeoutError();
-    throw new ImageProviderError(
-      `${IMAGE_PROVIDER_NAME} request failed: ${err instanceof Error && err.message ? shortDetail(err.message) : "unknown error"}`,
-      "server",
-      502,
-    );
-  } finally {
-    clearTimeout(timer);
-  }
+  return generateFrameImageVideoGen(input, prompt);
 }
+
+// Re-exported for tests and callers that still read the error detail helper.
+export { readVideoGenErrorDetail };

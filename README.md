@@ -6,7 +6,7 @@
    - Set `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
    - Set `NEXT_PUBLIC_SITE_URL` to the public app URL, for example `http://localhost:3000` or your production domain.
    - Add `SUPABASE_SERVICE_ROLE_KEY` to enable full account deletion and shared auth rate limits.
-   - Add an AI writer key (`OLLAMA_API_KEY` or `OPENAI_API_KEY`) and an image key (`CLOUDFLARE_API_TOKEN` or `WAVESPEED_API_KEY`) for storyboard frames. See `.env.example` for all options.
+   - Add an AI writer key (`OLLAMA_API_KEY` or `OPENAI_API_KEY`) and a VideoGen key (`VIDEOGEN_API_KEY`) for storyboard frames and clips. See `.env.example` for all options.
 
 2. Run `supabase/schema.sql` once in the Supabase SQL Editor. It creates the tables, policies, storage bucket, and rate-limit function.
 
