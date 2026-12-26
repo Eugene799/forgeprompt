@@ -7,6 +7,8 @@ import { CONTENT_TYPES } from "@/lib/options";
 import { defaultSettings, sanitizeSettings } from "@/lib/project-input";
 import type { ProjectSettings } from "@/lib/types";
 import { uid } from "@/lib/format";
+import { consumeUsage, refundUsage } from "@/lib/usage";
+import { usageLimitMessage } from "@/lib/plans";
 
 export async function GET() {
   const user = await getCurrentUser();
@@ -34,12 +36,21 @@ export async function POST(req: Request) {
   const base = defaultSettings(stringField(body, "contentType") || CONTENT_TYPES[0].value);
   const settings = sanitizeSettings({ ...(body as Partial<ProjectSettings>), idea }, base);
 
+  const used = await consumeUsage("blueprint");
+  if (!used.allowed) {
+    return NextResponse.json(
+      { error: usageLimitMessage("blueprint", used.limit), code: "usage_limit" },
+      { status: 403 },
+    );
+  }
+
   try {
     const blueprint = await generateBlueprint(settings);
     const title = (blueprint.title || "Untitled project").slice(0, 120);
     const project = await createProject(uid("prj"), user.id, title, settings, blueprint);
     return NextResponse.json({ project }, { status: 201 });
   } catch (err) {
+    await refundUsage("blueprint");
     if (err instanceof AiWriterError) {
       console.warn(`AI writer (${err.provider}) failed during project creation: ${err.code}`);
       return NextResponse.json({ error: err.message, code: err.code }, { status: err.httpStatus });

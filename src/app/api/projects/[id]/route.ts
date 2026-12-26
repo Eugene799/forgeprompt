@@ -5,6 +5,7 @@ import { deleteProject, getProject, MANUAL_SNAPSHOT_COOLDOWN_MS, recordVersion, 
 import { isValidBlueprint, sanitizeSettings, settingsFrom } from "@/lib/project-input";
 import { sameSnapshot } from "@/lib/versions";
 import { pruneSceneFramesBestEffort, removeUnreferencedFrameObjects } from "@/lib/frames";
+import { pruneSceneClipsBestEffort, removeUnreferencedClipObjects } from "@/lib/clips";
 import type { Blueprint, ProjectSettings, ProjectSnapshot } from "@/lib/types";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -74,6 +75,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const updated = await updateProject(user.id, id, { title, settings, blueprint });
     if (!updated) return NextResponse.json({ error: "Project not found." }, { status: 404 });
     await pruneSceneFramesBestEffort(user.id, id, updated.blueprint);
+    await pruneSceneClipsBestEffort(user.id, id, updated.blueprint);
 
     if (stateChanged && nextBlueprint && !checkpoint) {
       try {
@@ -107,6 +109,11 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
       await removeUnreferencedFrameObjects(user.id, id);
     } catch (err) {
       console.warn("Remove frame images after project delete failed", err);
+    }
+    try {
+      await removeUnreferencedClipObjects(user.id, id);
+    } catch (err) {
+      console.warn("Remove clip videos after project delete failed", err);
     }
     return NextResponse.json({ ok: true });
   } catch (err) {

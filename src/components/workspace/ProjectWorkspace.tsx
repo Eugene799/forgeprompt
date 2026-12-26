@@ -19,6 +19,7 @@ import HistoryPanel from "./HistoryPanel";
 import ExportPanel from "./ExportPanel";
 import ContinuityPanel from "./ContinuityPanel";
 import { useStoryboardFrames } from "./useStoryboardFrames";
+import { useStoryboardClips } from "./useStoryboardClips";
 
 type TabKey = "script" | "image" | "video" | "storyboard" | "continuity" | "narration" | "history" | "export";
 
@@ -70,6 +71,16 @@ export default function ProjectWorkspace({
       setGenError,
       setNotice,
     });
+
+  const { clips, clipsError, clipProvider, refreshClips, generateClip } = useStoryboardClips({
+    projectId: project.id,
+    blueprint: project.blueprint,
+    busy,
+    flushPendingSaves,
+    setBusy,
+    setGenError,
+    setNotice,
+  });
 
   useEffect(() => {
     return () => {
@@ -482,6 +493,11 @@ export default function ProjectWorkspace({
                 refreshFrames={refreshFrames}
                 generateFrame={generateFrame}
                 generateMissingFrames={generateMissingFrames}
+                clips={clips}
+                clipsError={clipsError}
+                clipProvider={clipProvider}
+                refreshClips={refreshClips}
+                generateClip={generateClip}
               />
             )}
             {tab === "continuity" && <ContinuityPanel {...panelProps} />}

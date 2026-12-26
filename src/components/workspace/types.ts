@@ -1,4 +1,4 @@
-import type { Blueprint, Project, ProjectSettings, ProjectVersionSummary, SceneFrame } from "@/lib/types";
+import type { Blueprint, Project, ProjectSettings, ProjectVersionSummary, SceneClip, SceneFrame } from "@/lib/types";
 
 export interface GeneratePayload {
   action: "full" | "scene-prompts";
@@ -12,6 +12,7 @@ export type BusyState =
   | { type: "full" }
   | { type: "scene"; sceneId: string; prompt: "image" | "video" | "both" }
   | { type: "frame"; sceneId: string }
+  | { type: "clip"; sceneId: string }
   | { type: "restore"; versionId: string | null }
   | null;
 
@@ -39,11 +40,28 @@ export interface HistoryPanelProps extends PanelProps {
   undoVersion: () => Promise<boolean>;
 }
 
+/** Name and setup state of the stock media provider (Pexels photos and videos). */
+export interface StockProviderInfo {
+  name: string;
+  configured: boolean;
+}
+
 /** Name and setup state of the image provider that makes storyboard frames. */
 export interface FrameProviderInfo {
   name: string;
   configured: boolean;
+  stock?: StockProviderInfo;
 }
+
+/** Name and setup state of the video provider that makes storyboard clips. */
+export interface ClipProviderInfo {
+  name: string;
+  configured: boolean;
+  stock?: StockProviderInfo;
+}
+
+/** Where a storyboard frame or clip comes from. */
+export type MediaSource = "ai" | "stock";
 
 export interface StoryboardPanelProps extends PanelProps {
   frames: SceneFrame[] | null;
@@ -51,6 +69,11 @@ export interface StoryboardPanelProps extends PanelProps {
   frameProvider: FrameProviderInfo | null;
   frameProgress: { done: number; total: number } | null;
   refreshFrames: () => Promise<void>;
-  generateFrame: (sceneId: string) => Promise<boolean>;
+  generateFrame: (sceneId: string, source?: MediaSource) => Promise<boolean>;
   generateMissingFrames: () => Promise<void>;
+  clips: SceneClip[] | null;
+  clipsError: string;
+  clipProvider: ClipProviderInfo | null;
+  refreshClips: () => Promise<void>;
+  generateClip: (sceneId: string, source?: MediaSource) => Promise<boolean>;
 }

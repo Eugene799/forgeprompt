@@ -43,7 +43,9 @@ export default function VideoPromptPanel({ project, updateSettings, updateBluepr
       <div className="card p-5">
         <h2 className="text-sm font-semibold tracking-wider text-slate-300 uppercase">Image-to-video director</h2>
         <p className="mt-1 mb-4 text-xs leading-relaxed text-slate-500">
-          Use these prompts with an image-to-video tool. Every prompt is built from subject, action, camera,
+          Make a real clip from a scene key frame in Storyboard Studio, or copy these prompts into another
+          image-to-video tool. Clips include the scene&apos;s continuity lock so characters, locations, and style
+          stay the same. Every prompt is built from subject, action, camera,
           environment, lighting, timing, transition, and sound. Edit any direction field and the prompt updates
           automatically. Add guidance and rewrite one scene, or leave guidance empty for a fresh variation. The
           direction fields update to match, and the current prompt is saved in History first.

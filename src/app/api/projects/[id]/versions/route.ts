@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { readJsonObject, stringField } from "@/lib/request";
 import { getProject, getVersion, listVersions, recordVersion, updateProject } from "@/lib/db";
 import { pruneSceneFramesBestEffort } from "@/lib/frames";
+import { pruneSceneClipsBestEffort } from "@/lib/clips";
 import { summarizeVersion, undoTarget } from "@/lib/versions";
 import { sanitizeSettings, settingsFrom } from "@/lib/project-input";
 import { formatVersionTime } from "@/lib/format";
@@ -94,6 +95,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     });
     if (!updated) return NextResponse.json({ error: "Project not found." }, { status: 404 });
     await pruneSceneFramesBestEffort(user.id, id, updated.blueprint);
+    await pruneSceneClipsBestEffort(user.id, id, updated.blueprint);
 
     const versions = await listVersions(user.id, id);
     const updatedSnapshot: ProjectSnapshot = {

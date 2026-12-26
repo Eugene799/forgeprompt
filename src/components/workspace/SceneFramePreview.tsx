@@ -17,10 +17,12 @@ export default function SceneFramePreview({
   framesLoaded,
   framesFailed,
   configured,
+  stockConfigured,
   generating,
   busy,
   promptChanged,
   onGenerate,
+  onGenerateStock,
 }: {
   frame: SceneFrame | undefined;
   sceneNumber: number;
@@ -30,10 +32,12 @@ export default function SceneFramePreview({
   framesLoaded: boolean;
   framesFailed: boolean;
   configured: boolean;
+  stockConfigured: boolean;
   generating: boolean;
   busy: boolean;
   promptChanged: boolean;
   onGenerate: () => void;
+  onGenerateStock: () => void;
 }) {
   // Remember which image URL failed, so a newly generated frame tries to load again.
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
@@ -93,15 +97,44 @@ export default function SceneFramePreview({
           <span>{placeholder}</span>
         </div>
       )}
-      <button
-        type="button"
-        onClick={onGenerate}
-        disabled={busy || !promptPresent || !configured}
-        className="btn btn-ghost btn-sm w-full whitespace-nowrap sm:w-auto"
-        title={buttonTitle}
-      >
-        {generating ? "Generating frame…" : frame ? "↻ Regenerate frame" : "＋ Generate frame"}
-      </button>
+      <div className="flex w-full flex-wrap gap-1.5 sm:w-auto sm:justify-end">
+        <button
+          type="button"
+          onClick={onGenerate}
+          disabled={busy || !promptPresent || !configured}
+          className="btn btn-ghost btn-sm flex-1 whitespace-nowrap sm:flex-none"
+          title={buttonTitle}
+        >
+          {generating ? "Generating frame…" : frame ? "↻ Regenerate frame" : "＋ Generate frame"}
+        </button>
+        <button
+          type="button"
+          onClick={onGenerateStock}
+          disabled={busy || !promptPresent || !stockConfigured}
+          className="btn btn-ghost btn-sm flex-1 whitespace-nowrap sm:flex-none"
+          title={
+            !promptPresent
+              ? "Write an image prompt for this scene first"
+              : !stockConfigured
+                ? "Stock photos are not set up yet"
+                : "Find a Pexels stock photo from this scene's image prompt"
+          }
+        >
+          {generating ? "Working…" : "📷 Stock photo"}
+        </button>
+      </div>
+      {frame && !broken && (
+        <a
+          href={`${frame.url}?download=1`}
+          className="text-[11px] text-slate-400 underline hover:text-white sm:text-right"
+          title="Download this key frame image"
+        >
+          ⬇ Save image
+        </a>
+      )}
+      {frame?.credit && (
+        <p className="text-[10px] leading-snug text-slate-500 sm:max-w-52 sm:text-right">{frame.credit}</p>
+      )}
       {frame && broken && (
         <p className="text-[11px] leading-snug text-amber-300/90 sm:max-w-52 sm:text-right">
           The stored frame image could not be loaded. Regenerate the frame to make a new one.

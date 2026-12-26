@@ -138,5 +138,26 @@ export interface SceneFrame {
   prompt: string;
   aspectRatio: string;
   model: string;
+  /** Credit line for stock media (for example a Pexels photo). Empty for AI images. */
+  credit: string;
+  createdAt: string;
+}
+
+/** One generated image-to-video clip for a scene, stored in Supabase Storage. */
+export interface SceneClip {
+  id: string;
+  sceneId: string;
+  /** Same-origin URL that streams the video for its signed-in owner. */
+  url: string;
+  /** The video prompt used to make this clip, including continuity locks. */
+  prompt: string;
+  aspectRatio: string;
+  durationSec: number;
+  resolution: string;
+  model: string;
+  /** The key frame that this clip was animated from. Empty for a stock video clip. */
+  frameId: string;
+  /** Credit line for stock media (for example a Pexels video). Empty for AI clips. */
+  credit: string;
   createdAt: string;
 }

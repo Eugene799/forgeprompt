@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import type { Blueprint, SceneFrame } from "@/lib/types";
-import type { BusyState, FrameProviderInfo } from "./types";
+import type { BusyState, FrameProviderInfo, MediaSource } from "./types";
 
 export interface StoryboardFramesOptions {
   projectId: string;
@@ -20,7 +20,7 @@ export interface StoryboardFramesState {
   frameProvider: FrameProviderInfo | null;
   frameProgress: { done: number; total: number } | null;
   refreshFrames: () => Promise<void>;
-  generateFrame: (sceneId: string) => Promise<boolean>;
+  generateFrame: (sceneId: string, source?: MediaSource) => Promise<boolean>;
   generateMissingFrames: () => Promise<void>;
 }
 
@@ -68,14 +68,17 @@ export function useStoryboardFrames({
     }
   }
 
-  async function requestFrame(sceneId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  async function requestFrame(
+    sceneId: string,
+    source: MediaSource = "ai",
+  ): Promise<{ ok: true } | { ok: false; error: string }> {
     try {
       // Finish pending autosaves first so the frame uses the latest image prompt.
       await flushPendingSaves();
       const res = await fetch(`/api/projects/${projectId}/frames`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sceneId }),
+        body: JSON.stringify({ sceneId, source }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         frame?: SceneFrame;
@@ -100,22 +103,23 @@ export function useStoryboardFrames({
     }
   }
 
-  async function generateFrame(sceneId: string): Promise<boolean> {
+  async function generateFrame(sceneId: string, source: MediaSource = "ai"): Promise<boolean> {
     if (busy !== null) return false;
     setGenError("");
     setNotice(null);
     setBusy({ type: "frame", sceneId });
     try {
-      const result = await requestFrame(sceneId);
+      const result = await requestFrame(sceneId, source);
       if (!result.ok) {
         setGenError(result.error);
         return false;
       }
       const sceneTitle = blueprint?.scenes.find((s) => s.id === sceneId)?.title;
+      const what = source === "stock" ? "Stock photo saved" : "Key frame generated";
       setNotice({
         text: sceneTitle
-          ? `Key frame generated for "${sceneTitle}" and saved with this project.`
-          : "Key frame generated and saved with this project.",
+          ? `${what} as the key frame for "${sceneTitle}".`
+          : `${what} and saved as the key frame with this project.`,
         undo: false,
       });
       return true;
