@@ -77,6 +77,24 @@ export async function getFrameRow(userId: string, projectId: string, frameId: st
   return data ? (data as FrameRow) : null;
 }
 
+/** Loads the current key frame of one scene, if it has one. */
+export async function getFrameRowForScene(
+  userId: string,
+  projectId: string,
+  sceneId: string,
+): Promise<FrameRow | null> {
+  const supabase = await createSupabaseServerClient();
+  const { data, error } = await supabase
+    .from("project_frames")
+    .select(FRAME_COLUMNS)
+    .eq("project_id", projectId)
+    .eq("user_id", userId)
+    .eq("scene_id", sceneId)
+    .maybeSingle();
+  if (error) fail("Load scene frame", error);
+  return data ? (data as FrameRow) : null;
+}
+
 function extensionFor(mimeType: string): string {
   if (mimeType === "image/png") return "png";
   if (mimeType === "image/webp") return "webp";

@@ -1,4 +1,4 @@
-import type { Blueprint, Project, ProjectSettings, ProjectVersionSummary, SceneFrame } from "@/lib/types";
+import type { Blueprint, Project, ProjectSettings, ProjectVersionSummary, SceneClip, SceneFrame } from "@/lib/types";
 
 export interface GeneratePayload {
   action: "full" | "scene-prompts";
@@ -12,6 +12,7 @@ export type BusyState =
   | { type: "full" }
   | { type: "scene"; sceneId: string; prompt: "image" | "video" | "both" }
   | { type: "frame"; sceneId: string }
+  | { type: "clip"; sceneId: string }
   | { type: "restore"; versionId: string | null }
   | null;
 
@@ -45,6 +46,12 @@ export interface FrameProviderInfo {
   configured: boolean;
 }
 
+/** Name and setup state of the video provider that makes storyboard clips. */
+export interface ClipProviderInfo {
+  name: string;
+  configured: boolean;
+}
+
 export interface StoryboardPanelProps extends PanelProps {
   frames: SceneFrame[] | null;
   framesError: string;
@@ -53,4 +60,9 @@ export interface StoryboardPanelProps extends PanelProps {
   refreshFrames: () => Promise<void>;
   generateFrame: (sceneId: string) => Promise<boolean>;
   generateMissingFrames: () => Promise<void>;
+  clips: SceneClip[] | null;
+  clipsError: string;
+  clipProvider: ClipProviderInfo | null;
+  refreshClips: () => Promise<void>;
+  generateClip: (sceneId: string) => Promise<boolean>;
 }

@@ -3,6 +3,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { readGuidance, readJsonObject } from "@/lib/request";
 import { getProject, recordVersion, updateProject } from "@/lib/db";
 import { pruneSceneFramesBestEffort } from "@/lib/frames";
+import { pruneSceneClipsBestEffort } from "@/lib/clips";
 import {
   AiWriterError,
   generateBlueprint,
@@ -91,6 +92,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       const updated = await updateProject(user.id, id, { blueprint });
       if (!updated) return NextResponse.json({ error: "Project not found." }, { status: 404 });
       await pruneSceneFramesBestEffort(user.id, id, updated.blueprint);
+      await pruneSceneClipsBestEffort(user.id, id, updated.blueprint);
       return NextResponse.json({ project: updated, usedAi: fresh.usedAi, guided });
     }
 
@@ -123,6 +125,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       const updated = await updateProject(user.id, id, { settings: nextSettings, blueprint });
       if (!updated) return NextResponse.json({ error: "Project not found." }, { status: 404 });
       await pruneSceneFramesBestEffort(user.id, id, updated.blueprint);
+      await pruneSceneClipsBestEffort(user.id, id, updated.blueprint);
       return NextResponse.json({ project: updated, guided });
     }
 

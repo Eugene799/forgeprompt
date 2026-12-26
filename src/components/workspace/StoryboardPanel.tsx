@@ -8,6 +8,8 @@ import { clamp, formatDuration, sceneRange, uid } from "@/lib/format";
 import type { DialogueLine, Scene } from "@/lib/types";
 import RewriteControl from "./RewriteControl";
 import SceneFramePreview from "./SceneFramePreview";
+import SceneClipPreview from "./SceneClipPreview";
+import { clipDurationForScene, clipPromptForScene } from "@/lib/clip-prompt";
 import { isRegenerating, type StoryboardPanelProps } from "./types";
 
 /** Keeps the typed text while editing, and only applies a valid number on blur or Enter. */
@@ -61,6 +63,11 @@ export default function StoryboardPanel({
   refreshFrames,
   generateFrame,
   generateMissingFrames,
+  clips,
+  clipsError,
+  clipProvider,
+  refreshClips,
+  generateClip,
 }: StoryboardPanelProps) {
   const bp = project.blueprint;
   const [dragIndex, setDragIndex] = useState<number | null>(null);
@@ -82,6 +89,10 @@ export default function StoryboardPanel({
   const missingFrames = bp.scenes.filter((s) => !sceneFrames.has(s.id) && s.imagePrompt.trim().length > 0);
   const framesConfigured = frameProvider?.configured !== false;
   const frameBusyScene = busy?.type === "frame" ? busy.sceneId : null;
+  const sceneClips = new Map((clips ?? []).map((clip) => [clip.sceneId, clip]));
+  const clipCount = bp.scenes.filter((s) => sceneClips.has(s.id)).length;
+  const clipsConfigured = clipProvider?.configured !== false;
+  const clipBusyScene = busy?.type === "clip" ? busy.sceneId : null;
 
   function toggle(sceneId: string) {
     setExpanded((prev) => {
@@ -219,7 +230,8 @@ export default function StoryboardPanel({
           <h2 className="text-sm font-semibold tracking-wider text-slate-300 uppercase">Storyboard</h2>
           <p className="mt-0.5 text-xs text-slate-500">
             {bp.scenes.length} scenes · {formatDuration(total)} · {framedCount} of {bp.scenes.length} key{" "}
-            {bp.scenes.length === 1 ? "frame" : "frames"} ready · Reorder with ↑ ↓ or by dragging ⠿. Changes save automatically.
+            {bp.scenes.length === 1 ? "frame" : "frames"} ready · {clipCount} of {bp.scenes.length}{" "}
+            {bp.scenes.length === 1 ? "clip" : "clips"} ready · Reorder with ↑ ↓ or by dragging ⠿. Changes save automatically.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -254,13 +266,35 @@ export default function StoryboardPanel({
         </div>
       )}
 
+      {clipsError && (
+        <div
+          role="alert"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-xs text-red-200"
+        >
+          <span>{clipsError}</span>
+          <button type="button" onClick={() => void refreshClips()} disabled={busy !== null} className="btn btn-ghost btn-sm">
+            Try again
+          </button>
+        </div>
+      )}
+
       {frameProvider && !frameProvider.configured && (
         <div
           role="status"
           className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs leading-relaxed text-amber-200"
         >
-          Frame generation is not set up yet. Add the {frameProvider.name} credentials to your project secrets, then reload this page.{" "}
-          {frameProvider.name} makes the key frames.
+          Frame generation is not set up yet. Add VIDEOGEN_API_KEY (or CLOUDFLARE_API_TOKEN for Cloudflare) to your
+          project secrets, then reload this page. {frameProvider.name} makes the key frames.
+        </div>
+      )}
+
+      {clipProvider && !clipProvider.configured && (
+        <div
+          role="status"
+          className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs leading-relaxed text-amber-200"
+        >
+          Video clip generation is not set up yet. Add VIDEOGEN_API_KEY to your project secrets, then reload this
+          page. {clipProvider.name} makes the clips from your key frames.
         </div>
       )}
 
@@ -268,6 +302,8 @@ export default function StoryboardPanel({
         {bp.scenes.map((s, i) => {
           const isOpen = expanded.has(s.id);
           const frame = sceneFrames.get(s.id);
+          const clip = sceneClips.get(s.id);
+          const clipPrompt = clipPromptForScene(s, project, bp);
           return (
             <div
               key={s.id}
@@ -369,20 +405,40 @@ export default function StoryboardPanel({
                     {s.narration && <span className="min-w-0 max-w-full truncate">🎙️ {s.narration}</span>}
                   </div>
                 </div>
-                <SceneFramePreview
-                  frame={frame}
-                  sceneNumber={i + 1}
-                  sceneTitle={s.title}
-                  aspectRatio={project.aspectRatio}
-                  promptPresent={s.imagePrompt.trim().length > 0}
-                  framesLoaded={frames !== null}
-                  framesFailed={Boolean(framesError)}
-                  configured={framesConfigured}
-                  generating={frameBusyScene === s.id}
-                  busy={busy !== null}
-                  promptChanged={frame ? frame.prompt.trim() !== s.imagePrompt.trim() : false}
-                  onGenerate={() => void generateFrame(s.id)}
-                />
+                <div className="flex w-full flex-col gap-3 sm:w-auto sm:items-end">
+                  <SceneFramePreview
+                    frame={frame}
+                    sceneNumber={i + 1}
+                    sceneTitle={s.title}
+                    aspectRatio={project.aspectRatio}
+                    promptPresent={s.imagePrompt.trim().length > 0}
+                    framesLoaded={frames !== null}
+                    framesFailed={Boolean(framesError)}
+                    configured={framesConfigured}
+                    generating={frameBusyScene === s.id}
+                    busy={busy !== null}
+                    promptChanged={frame ? frame.prompt.trim() !== s.imagePrompt.trim() : false}
+                    onGenerate={() => void generateFrame(s.id)}
+                  />
+                  <SceneClipPreview
+                    clip={clip}
+                    sceneNumber={i + 1}
+                    sceneTitle={s.title}
+                    aspectRatio={project.aspectRatio}
+                    durationSec={clipDurationForScene(s.durationSec)}
+                    hasFrame={Boolean(frame)}
+                    promptPresent={clipPrompt.trim().length > 0}
+                    clipsLoaded={clips !== null}
+                    clipsFailed={Boolean(clipsError)}
+                    configured={clipsConfigured}
+                    generating={clipBusyScene === s.id}
+                    busy={busy !== null}
+                    continuityLocked={Boolean(bp.continuity)}
+                    frameChanged={Boolean(clip && frame && clip.frameId !== frame.id)}
+                    promptChanged={clip ? clip.prompt.trim() !== clipPrompt.trim() : false}
+                    onGenerate={() => void generateClip(s.id)}
+                  />
+                </div>
               </div>
 
               {isOpen && (
@@ -508,6 +564,7 @@ export default function StoryboardPanel({
       <button type="button" onClick={addScene} className="btn btn-ghost mt-4 w-full border-dashed py-3 text-slate-400 hover:text-white">
         ＋ Add another scene
       </button>
+
     </div>
   );
 }

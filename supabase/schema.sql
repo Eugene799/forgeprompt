@@ -64,6 +64,29 @@ create table if not exists public.project_frames (
 create index if not exists project_frames_project_id_created_at_idx
   on public.project_frames (project_id, created_at desc);
 
+-- One generated video clip per scene, made from that scene's key frame. The video
+-- bytes live in the private Supabase Storage bucket "storyboard-clips" under
+-- <user id>/<project id>/<clip id>.<ext>.
+create table if not exists public.project_clips (
+  id text primary key,
+  project_id text not null references public.projects (id) on delete cascade,
+  user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  scene_id text not null,
+  frame_id text not null default '',
+  storage_path text not null,
+  prompt text not null,
+  aspect_ratio text not null default '16:9',
+  duration_sec integer not null default 5 check (duration_sec between 1 and 60),
+  resolution text not null default '720p',
+  model text not null default '',
+  mime_type text not null default 'video/mp4',
+  created_at timestamptz not null default now(),
+  unique (project_id, scene_id)
+);
+
+create index if not exists project_clips_project_id_created_at_idx
+  on public.project_clips (project_id, created_at desc);
+
 -- Short-lived request counters for shared rate limits. Expired rows are removed
 -- by public.consume_rate_limit() on each call.
 create table if not exists public.rate_limits (
@@ -187,11 +210,13 @@ revoke all on table public.profiles from anon, authenticated;
 revoke all on table public.projects from anon, authenticated;
 revoke all on table public.project_versions from anon, authenticated;
 revoke all on table public.project_frames from anon, authenticated;
+revoke all on table public.project_clips from anon, authenticated;
 revoke all on table public.rate_limits from anon, authenticated;
 grant select, insert, update on table public.profiles to authenticated;
 grant select, insert, update, delete on table public.projects to authenticated;
 grant select, insert, delete on table public.project_versions to authenticated;
 grant select, insert, update, delete on table public.project_frames to authenticated;
+grant select, insert, update, delete on table public.project_clips to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Row-level security
@@ -201,6 +226,7 @@ alter table public.profiles enable row level security;
 alter table public.projects enable row level security;
 alter table public.project_versions enable row level security;
 alter table public.project_frames enable row level security;
+alter table public.project_clips enable row level security;
 alter table public.rate_limits enable row level security;
 
 -- Profiles: a user can read, create, and update only their own profile row.
@@ -342,8 +368,64 @@ create policy "Users can delete frames of their own projects"
     )
   );
 
+-- Clips: a user can read, create, update, and delete clips only for their own projects.
+drop policy if exists "Users can read clips of their own projects" on public.project_clips;
+create policy "Users can read clips of their own projects"
+  on public.project_clips for select
+  to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and exists (
+      select 1 from public.projects p
+      where p.id = project_id and p.user_id = (select auth.uid())
+    )
+  );
+
+drop policy if exists "Users can create clips for their own projects" on public.project_clips;
+create policy "Users can create clips for their own projects"
+  on public.project_clips for insert
+  to authenticated
+  with check (
+    (select auth.uid()) = user_id
+    and exists (
+      select 1 from public.projects p
+      where p.id = project_id and p.user_id = (select auth.uid())
+    )
+  );
+
+drop policy if exists "Users can update clips of their own projects" on public.project_clips;
+create policy "Users can update clips of their own projects"
+  on public.project_clips for update
+  to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and exists (
+      select 1 from public.projects p
+      where p.id = project_id and p.user_id = (select auth.uid())
+    )
+  )
+  with check (
+    (select auth.uid()) = user_id
+    and exists (
+      select 1 from public.projects p
+      where p.id = project_id and p.user_id = (select auth.uid())
+    )
+  );
+
+drop policy if exists "Users can delete clips of their own projects" on public.project_clips;
+create policy "Users can delete clips of their own projects"
+  on public.project_clips for delete
+  to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and exists (
+      select 1 from public.projects p
+      where p.id = project_id and p.user_id = (select auth.uid())
+    )
+  );
+
 -- ---------------------------------------------------------------------------
--- Storage: private bucket for storyboard frame images
+-- Storage: private buckets for storyboard frame images and video clips
 -- ---------------------------------------------------------------------------
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
@@ -388,6 +470,51 @@ create policy "Users can delete their own storyboard frames"
   to authenticated
   using (
     bucket_id = 'storyboard-frames'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  );
+
+-- Private bucket for generated video clips.
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('storyboard-clips', 'storyboard-clips', false, 52428800, array['video/mp4', 'video/webm'])
+on conflict (id) do nothing;
+
+drop policy if exists "Users can read their own storyboard clips" on storage.objects;
+create policy "Users can read their own storyboard clips"
+  on storage.objects for select
+  to authenticated
+  using (
+    bucket_id = 'storyboard-clips'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  );
+
+drop policy if exists "Users can upload their own storyboard clips" on storage.objects;
+create policy "Users can upload their own storyboard clips"
+  on storage.objects for insert
+  to authenticated
+  with check (
+    bucket_id = 'storyboard-clips'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  );
+
+drop policy if exists "Users can update their own storyboard clips" on storage.objects;
+create policy "Users can update their own storyboard clips"
+  on storage.objects for update
+  to authenticated
+  using (
+    bucket_id = 'storyboard-clips'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  )
+  with check (
+    bucket_id = 'storyboard-clips'
+    and (storage.foldername(name))[1] = (select auth.uid())::text
+  );
+
+drop policy if exists "Users can delete their own storyboard clips" on storage.objects;
+create policy "Users can delete their own storyboard clips"
+  on storage.objects for delete
+  to authenticated
+  using (
+    bucket_id = 'storyboard-clips'
     and (storage.foldername(name))[1] = (select auth.uid())::text
   );
 

@@ -61,6 +61,12 @@ Users upgrade and manage their plan on the Account page. Stripe Checkout starts 
 
 Each new blueprint gets a continuity lock: a style phrase, location locks, and each on-screen character's appearance and wardrobe. The lock is added to that scene's image and video prompts, including rebuilt prompts and AI prompt variations. Open the **Continuity Director** tab in a project to edit locks, map characters to scenes, review conflict warnings, and apply the locks to every scene prompt. Older blueprints without a lock show a **Create continuity lock** button. Continuity data lives in the project blueprint, so version history and exports include it.
 
+## Video clips
+
+Storyboard Studio makes real image-to-video clips. Generate a key frame for a scene, then click **Generate clip**. The clip starts from that key frame and uses the scene's video prompt with its continuity lock, so locked characters, locations, and style stay the same. Clips are saved in the private `storyboard-clips` Storage bucket and shown in the scene card. If the key frame or video prompt changes later, the scene card says the clip is out of date.
+
+Key frames and clips use `VIDEOGEN_API_KEY`. VideoGen picks the video model for each clip. Clips are silent (`generateAudio: false`) to keep the cost low. Clip length follows the scene length, rounded to a whole second and kept between 2 and 15 seconds. Set the optional quality tier with `VIDEOGEN_IMAGE_QUALITY` or `VIDEOGEN_VIDEO_QUALITY` (`LOW`, `STANDARD`, `HIGH`, or `MAX`; default `STANDARD`).
+
 ## Tests
 
 Run these from the project root after `npm install`:
