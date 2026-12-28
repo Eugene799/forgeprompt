@@ -6,6 +6,7 @@ import { formatDuration, readingSeconds, sceneRange } from "@/lib/format";
 import { NARRATION_STYLES } from "@/lib/options";
 import type { NarrationStyle } from "@/lib/types";
 import UsageHint from "@/components/UsageHint";
+import { usageLeftSuffix } from "@/lib/plans";
 import type { PanelProps } from "./types";
 
 const DELIVERY: Record<string, string> = {
@@ -72,7 +73,7 @@ export default function NarrationPanel({ project, updateBlueprint, callGenerate,
                   disabled={busy !== null}
                   className="btn btn-primary btn-sm"
                 >
-                  {busy?.type === "full" ? "Rewriting…" : "Apply style and rewrite blueprint"}
+                  {busy?.type === "full" ? "Rewriting…" : `Apply style and rewrite blueprint${usageLeftSuffix(usage?.usage.blueprint)}`}
                 </button>
                 <UsageHint label="blueprint generations" usage={usage?.usage.blueprint} />
               </div>

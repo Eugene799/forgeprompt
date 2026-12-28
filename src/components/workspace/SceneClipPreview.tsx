@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { SceneClip } from "@/lib/types";
 import type { UsageCount } from "@/lib/usage-client";
+import { usageLeftSuffix } from "@/lib/plans";
 import {
   CLIP_QUALITIES,
   DEFAULT_CLIP_QUALITY,
@@ -65,6 +66,7 @@ export default function SceneClipPreview({
   const qualityInfo = clipQualityInfo(quality);
   const creditEstimate = clipCreditEstimate(quality, durationSec);
   const broken = clip !== undefined && failedUrl === clip.url;
+  const left = usageLeftSuffix(usage);
   // A clip with no key frame came from Pexels stock video, not image-to-video.
   const isStock = Boolean(clip && !clip.frameId);
 
@@ -166,7 +168,7 @@ export default function SceneClipPreview({
           className="btn btn-ghost btn-sm flex-1 whitespace-nowrap sm:flex-none"
           title={buttonTitle}
         >
-          {generating ? "Generating clip…" : clip ? "↻ Regenerate clip" : `＋ Generate ${durationSec}s clip`}
+          {generating ? "Generating clip…" : `${clip ? "↻ Regenerate clip" : `＋ Generate ${durationSec}s clip`}${left}`}
         </button>
         <button
           type="button"
@@ -181,7 +183,7 @@ export default function SceneClipPreview({
                 : "Find a Pexels stock video from this scene's video prompt (no continuity lock)"
           }
         >
-          {generating ? "Working…" : "🎞 Stock video"}
+          {generating ? "Working…" : `🎞 Stock video${left}`}
         </button>
       </div>
       <UsageHint label="video clips" usage={usage} className="sm:justify-end sm:text-right" />

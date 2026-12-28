@@ -11,6 +11,7 @@ import SceneFramePreview from "./SceneFramePreview";
 import SceneClipPreview from "./SceneClipPreview";
 import BulkGeneratePreview, { type BulkPreviewSkipped, type BulkPreviewTarget } from "./BulkGeneratePreview";
 import UsageHint from "@/components/UsageHint";
+import { usageLeftSuffix } from "@/lib/plans";
 import { clipDurationForScene, clipPromptForScene } from "@/lib/clip-prompt";
 import { DEFAULT_CLIP_QUALITY, type ClipQuality } from "@/lib/clip-quality";
 import { summarizeBulkFailureRun } from "@/lib/bulk-plan";
@@ -489,7 +490,7 @@ export default function StoryboardPanel({
                 className="btn btn-ghost btn-sm"
                 title={framesConfigured ? "Generate a key frame for each scene that has none" : "Frame generation is not set up yet"}
               >
-                🖼 Generate {missingFrames.length} missing {missingFrames.length === 1 ? "frame" : "frames"}
+                🖼 Generate {missingFrames.length} missing {missingFrames.length === 1 ? "frame" : "frames"}{usageLeftSuffix(usage?.usage.frame)}
               </button>
               <UsageHint label="key frames" usage={usage?.usage.frame} />
             </div>

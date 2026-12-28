@@ -70,6 +70,12 @@ export function monthlyUsageCounts(used: number, limit: number): { used: number;
   return { used: safeUsed, left: Math.max(0, safeLimit - safeUsed), limit: safeLimit };
 }
 
+/** Short suffix for a Generate button, such as " · 4 left". Empty when usage is not loaded. */
+export function usageLeftSuffix(usage: { used: number; limit: number } | null | undefined): string {
+  if (!usage) return "";
+  return ` · ${monthlyUsageCounts(usage.used, usage.limit).left} left`;
+}
+
 /** Text for a blocked generation, shown to the signed-in user. */
 export function usageLimitMessage(feature: UsageFeature, limit: number): string {
   const noun = FEATURE_LABELS[feature];

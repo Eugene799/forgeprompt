@@ -7,6 +7,7 @@ import {
   formatPrice,
   isPaidPlan,
   monthlyUsageCounts,
+  usageLeftSuffix,
   usageLimitMessage,
 } from "../src/lib/plans.ts";
 import {
@@ -33,6 +34,14 @@ test("monthlyUsageCounts reports used and left units for the current plan", () =
   assert.deepEqual(monthlyUsageCounts(0, 0), { used: 0, left: 0, limit: 0 });
   assert.deepEqual(monthlyUsageCounts(-2, 5), { used: 0, left: 5, limit: 5 });
   assert.deepEqual(monthlyUsageCounts(Number.NaN, 5), { used: 0, left: 5, limit: 5 });
+});
+
+test("usageLeftSuffix shows the monthly units left for a Generate button", () => {
+  assert.equal(usageLeftSuffix({ used: 1, limit: 5 }), " · 4 left");
+  assert.equal(usageLeftSuffix({ used: 5, limit: 5 }), " · 0 left");
+  assert.equal(usageLeftSuffix({ used: 7, limit: 5 }), " · 0 left");
+  assert.equal(usageLeftSuffix(null), "");
+  assert.equal(usageLeftSuffix(undefined), "");
 });
 
 test("plan limits and prices are consistent", () => {

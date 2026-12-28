@@ -17,6 +17,7 @@ import {
 import { clamp, formatDuration } from "@/lib/format";
 import { useUsageSummary } from "@/lib/usage-client";
 import UsageHint from "@/components/UsageHint";
+import { usageLeftSuffix } from "@/lib/plans";
 
 const STEPS = ["What are you creating?", "Describe your idea", "Creative direction", "Production settings", "Generate blueprint"];
 
@@ -446,7 +447,7 @@ export default function NewProjectWizard() {
             </dl>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
               <button type="button" onClick={generate} disabled={generating} className="btn btn-primary px-6 py-3 text-base">
-                {generating ? "Building your production…" : "⚡ Generate production blueprint"}
+                {generating ? "Building your production…" : `⚡ Generate production blueprint${usageLeftSuffix(usage?.usage.blueprint)}`}
               </button>
               <UsageHint label="blueprint generations" usage={usage?.usage.blueprint} />
             </div>

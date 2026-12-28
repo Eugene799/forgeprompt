@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
+import { monthlyUsageCounts } from "@/lib/plans";
 import type { UsageCount } from "@/lib/usage-client";
 
 /**
- * Shows how much monthly usage is left next to a Generate button.
- * When none is left, it adds an Upgrade link to the account page.
+ * Shows an Upgrade link next to a Generate button when no monthly usage is left.
+ * Otherwise the count is only on the button, so the limit note is not repeated.
  */
 export default function UsageHint({
   label,
@@ -17,22 +18,16 @@ export default function UsageHint({
   className?: string;
 }) {
   if (!usage) return null;
-  const remaining = Math.max(0, usage.limit - usage.used);
-  const empty = remaining === 0;
+  const { left } = monthlyUsageCounts(usage.used, usage.limit);
+  if (left > 0) return null;
   return (
     <span
-      className={`inline-flex flex-wrap items-center gap-x-1.5 text-[11px] leading-snug ${
-        empty ? "text-amber-300" : "text-slate-500"
-      } ${className}`}
+      className={`inline-flex flex-wrap items-center gap-x-1.5 text-[11px] leading-snug text-amber-300 ${className}`}
     >
-      <span>
-        {remaining} of {usage.limit} {label} left this month
-      </span>
-      {empty && (
-        <Link href="/account" className="font-semibold underline hover:text-white">
-          Upgrade
-        </Link>
-      )}
+      <span>No {label} left this month</span>
+      <Link href="/account" className="font-semibold underline hover:text-white">
+        Upgrade
+      </Link>
     </span>
   );
 }

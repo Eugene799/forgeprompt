@@ -6,6 +6,7 @@ import { contentType } from "@/lib/options";
 import type { Character } from "@/lib/types";
 import RewriteControl from "./RewriteControl";
 import UsageHint from "@/components/UsageHint";
+import { usageLeftSuffix } from "@/lib/plans";
 import type { PanelProps } from "./types";
 
 export default function ScriptPanel({ project, updateBlueprint, callGenerate, busy, usage }: PanelProps) {
@@ -13,6 +14,7 @@ export default function ScriptPanel({ project, updateBlueprint, callGenerate, bu
   if (!bp) return <p className="text-sm text-slate-400">No blueprint yet.</p>;
 
   const shortForm = contentType(project.contentType).kind === "short";
+  const left = usageLeftSuffix(usage?.usage.blueprint);
 
   let cursor = 0;
   const ranges = bp.scenes.map((s) => {
@@ -80,7 +82,7 @@ export default function ScriptPanel({ project, updateBlueprint, callGenerate, bu
           <div className="flex flex-col items-start gap-1.5 sm:items-end">
             <div className="flex flex-wrap gap-2">
               <button type="button" onClick={remake} disabled={busy !== null} className="btn btn-ghost btn-sm">
-                {busy?.type === "full" ? "Working…" : shortForm ? "↔ Make a 5-minute long-form version" : "↔ Make a 60-second short version"}
+                {busy?.type === "full" ? "Working…" : `${shortForm ? "↔ Make a 5-minute long-form version" : "↔ Make a 60-second short version"}${left}`}
               </button>
               <button
                 type="button"
@@ -89,7 +91,7 @@ export default function ScriptPanel({ project, updateBlueprint, callGenerate, bu
                 className="btn btn-ghost btn-sm"
                 title="Generate a fresh blueprint from the same idea and settings"
               >
-                {busy?.type === "full" ? "Working…" : "↻ Regenerate blueprint"}
+                {busy?.type === "full" ? "Working…" : `↻ Regenerate blueprint${left}`}
               </button>
             </div>
             <UsageHint label="blueprint generations" usage={usage?.usage.blueprint} />
@@ -114,7 +116,7 @@ export default function ScriptPanel({ project, updateBlueprint, callGenerate, bu
             inputLabel="Guidance for blueprint rewrite"
             placeholder="e.g. Make the tone darker, add a twist, shorten the logline…"
             suggestions={["Darker tone", "Stronger opening hook", "Shorten the logline", "Add a twist"]}
-            buttonLabel="↻ Rewrite blueprint"
+            buttonLabel={`↻ Rewrite blueprint${left}`}
             busyLabel="Rewriting…"
             busy={busy?.type === "full"}
             disabled={busy !== null}
