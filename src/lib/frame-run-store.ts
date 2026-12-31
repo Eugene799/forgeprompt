@@ -3,8 +3,6 @@
  * resumes the scenes that are still pending instead of losing the run.
  */
 
-export type FrameRunMode = "missing" | "all" | "retry";
-
 export interface StoredFrameFailure {
   sceneId: string;
   error: string;
@@ -13,7 +11,6 @@ export interface StoredFrameFailure {
 export interface StoredFrameRun {
   /** Scenes that have not finished yet, in run order. The first one may have been in flight. */
   sceneIds: string[];
-  mode: FrameRunMode;
   /** ISO time when the run or resume started. */
   startedAt: string;
   /** Scenes that already failed in this run, so a refresh keeps them for Retry. */
@@ -34,8 +31,6 @@ export function parseStoredFrameRun(raw: string | null): StoredFrameRun | null {
     const value = JSON.parse(raw) as unknown;
     if (!value || typeof value !== "object") return null;
     const data = value as Record<string, unknown>;
-    const mode: FrameRunMode =
-      data.mode === "missing" || data.mode === "retry" ? data.mode : "all";
     const startedAt = typeof data.startedAt === "string" ? data.startedAt : "";
     if (!Array.isArray(data.sceneIds) || !startedAt || !Number.isFinite(new Date(startedAt).getTime())) return null;
     const sceneIds = data.sceneIds.filter((id): id is string => typeof id === "string" && id.length > 0);
@@ -48,7 +43,7 @@ export function parseStoredFrameRun(raw: string | null): StoredFrameRun | null {
           return [{ sceneId: row.sceneId, error: typeof row.error === "string" ? row.error : "" }];
         })
       : [];
-    return { sceneIds, mode, startedAt, failed };
+    return { sceneIds, startedAt, failed };
   } catch {
     return null;
   }

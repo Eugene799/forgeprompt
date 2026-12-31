@@ -146,11 +146,17 @@ export async function getBillingSummary(userId: string, billingEnabled: boolean)
   };
 }
 
-/** Upserts one project counter when the project usage tables are installed. */
-async function bumpProjectUsage(projectId: string, feature: UsageFeature, delta: 1 | -1): Promise<void> {
+/** Changes one project counter when the project usage tables are installed. */
+async function bumpProjectUsage(
+  projectId: string,
+  feature: UsageFeature,
+  delta: 1 | -1,
+  client?: SupabaseClient,
+): Promise<void> {
   if (!projectId) return;
   try {
-    const supabase = await createSupabaseServerClient();
+    // Use the caller's client when it has one, so work after the response can still run.
+    const supabase = client ?? (await createSupabaseServerClient());
     const fn = delta > 0 ? "consume_project_usage" : "refund_project_usage";
     const { error } = await supabase.rpc(fn, { p_project_id: projectId, p_feature: feature });
     if (error) console.warn("Project usage counter unavailable.", error.message);
@@ -190,7 +196,7 @@ export async function consumeUsage(feature: UsageFeature, projectId?: string): P
   } catch (err) {
     console.warn("Usage limit check failed; allowing the request.", err);
   }
-  if (result.allowed && projectId) await bumpProjectUsage(projectId, feature, 1);
+  if (result.allowed && projectId) await bumpProjectUsage(projectId, feature, 1, supabase);
   return result;
 }
 
@@ -203,5 +209,5 @@ export async function refundUsage(feature: UsageFeature, client?: SupabaseClient
   } catch (err) {
     console.warn("Usage refund failed.", err);
   }
-  if (projectId) await bumpProjectUsage(projectId, feature, -1);
+  if (projectId) await bumpProjectUsage(projectId, feature, -1, supabase);
 }

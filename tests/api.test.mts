@@ -2025,6 +2025,7 @@ test("concurrent generation requests respect monthly limits and clip job dedupe"
     const projectId = created.body.project.id as string;
     projectIds.push(projectId);
     const sceneOneId = created.body.project.blueprint.scenes[0].id as string;
+    const sceneTwoId = created.body.project.blueprint.scenes[1].id as string;
 
     const usage = async () => {
       const res = await session.request("/api/billing");
@@ -2036,7 +2037,7 @@ test("concurrent generation requests respect monthly limits and clip job dedupe"
       };
     };
 
-    // Fill the Free frame allowance to 4 of 5, then send two frame requests at the same time.
+    // Fill the Free frame allowance to 4 of 5, then send two frame requests for two scenes at the same time.
     for (let i = 0; i < 4; i++) {
       const frame = await session.request(`/api/projects/${projectId}/frames`, {
         method: "POST",
@@ -2047,16 +2048,28 @@ test("concurrent generation requests respect monthly limits and clip job dedupe"
     assert.deepEqual((await usage()).frame, { used: 4, limit: 5 });
     const frameRace = await Promise.all([
       session.request(`/api/projects/${projectId}/frames`, { method: "POST", body: { sceneId: sceneOneId } }),
-      session.request(`/api/projects/${projectId}/frames`, { method: "POST", body: { sceneId: sceneOneId } }),
+      session.request(`/api/projects/${projectId}/frames`, { method: "POST", body: { sceneId: sceneTwoId } }),
     ]);
     const frameStatuses = frameRace.map((r) => r.status).sort((a, b) => a - b);
     assert.deepEqual(frameStatuses, [200, 403], JSON.stringify(frameRace.map((r) => r.body)));
     const denied = frameRace.find((r) => r.status === 403);
     assert.equal(denied?.body.code, "usage_limit");
     assert.deepEqual((await usage()).frame, { used: 5, limit: 5 }, "the counter never goes past the limit");
+    const allowedIndex = frameRace.findIndex((r) => r.status === 200);
     const framesNow = await session.request(`/api/projects/${projectId}/frames`);
     assert.equal(framesNow.status, 200);
-    assert.equal(framesNow.body.frames.length, 1, "only the allowed request saved a frame");
+    const savedSceneIds = (framesNow.body.frames as Array<{ sceneId: string }>).map((frame) => frame.sceneId);
+    assert.ok(savedSceneIds.includes(sceneOneId), "scene 1 keeps its saved frame");
+    assert.equal(
+      savedSceneIds.includes(sceneTwoId),
+      allowedIndex === 1,
+      "scene 2 gets a frame only when its request was allowed",
+    );
+    assert.equal(
+      framesNow.body.frames.length,
+      allowedIndex === 1 ? 2 : 1,
+      "only the allowed request saved a frame",
+    );
 
     // Two clip jobs for the same scene at the same time share one job and reserve one clip.
     const current = await session.request(`/api/projects/${projectId}`);
@@ -2189,11 +2202,18 @@ test("project usage route reports one project's monthly units and guards access"
       assert.deepEqual(freshUsage, { blueprint: 1, frame: 0, clip: 0 }, "creating the project counts one blueprint");
     }
 
-    const frame = await ownerSession.request(`/api/projects/${projectId}/frames`, {
-      method: "POST",
-      body: { sceneId },
-    });
-    assert.equal(frame.status, 200, JSON.stringify(frame.body));
+    // Two requests for the same scene and prompt at the same time share one provider call and one unit.
+    const imageCallsBeforeFrames = imageRequests.length;
+    const frames = await Promise.all([
+      ownerSession.request(`/api/projects/${projectId}/frames`, { method: "POST", body: { sceneId } }),
+      ownerSession.request(`/api/projects/${projectId}/frames`, { method: "POST", body: { sceneId } }),
+    ]);
+    for (const frame of frames) assert.equal(frame.status, 200, JSON.stringify(frame.body));
+    assert.equal(frames[1].body.frame.id, frames[0].body.frame.id, "concurrent requests for one scene share one frame");
+    assert.equal(imageRequests.length - imageCallsBeforeFrames, 1, "concurrent requests for one scene call the provider once");
+    const afterFrameBilling = await ownerSession.request("/api/billing");
+    assert.equal(afterFrameBilling.status, 200, JSON.stringify(afterFrameBilling.body));
+    assert.equal(afterFrameBilling.body.usage.frame.used, 1, "the shared frame spends one key frame");
     const afterFrame = await ownerSession.request(`/api/projects/${projectId}/usage`);
     assert.equal(afterFrame.status, 200, JSON.stringify(afterFrame.body));
     if (perProjectTableInstalled) {
@@ -2203,6 +2223,19 @@ test("project usage route reports one project's monthly units and guards access"
         "one saved frame counts one frame for the project",
       );
     }
+
+    // Deleting the project also removes its rows from project_usage_counters.
+    const deleted = await ownerSession.request(`/api/projects/${projectId}`, { method: "DELETE" });
+    assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+    if (perProjectTableInstalled) {
+      const leftRows = await fetch(
+        `${supabaseUrl!.replace(/\/+$/, "")}/rest/v1/project_usage_counters?project_id=eq.${encodeURIComponent(projectId)}&select=project_id`,
+        { headers: { apikey: serviceKey!, Authorization: `Bearer ${serviceKey}` } },
+      );
+      assert.equal(leftRows.status, 200);
+      assert.deepEqual(await leftRows.json(), [], "the deleted project keeps no usage rows");
+    }
+    projectId = "";
   } finally {
     if (projectId) await ownerSession.request(`/api/projects/${projectId}`, { method: "DELETE" }).catch(() => {});
   }

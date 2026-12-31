@@ -5,7 +5,9 @@ import type { Blueprint, SceneFrame } from "@/lib/types";
 import { notifyUsageChanged } from "@/lib/usage-client";
 import { bulkFailureFor } from "@/lib/bulk-plan";
 import { clearBulkRun, loadBulkRun, saveBulkRun } from "@/lib/bulk-failure-store";
-import { clearFrameRun, loadFrameRun, resumeFrameRunPlan, saveFrameRun, type FrameRunMode } from "@/lib/frame-run-store";
+import { clearFrameRun, loadFrameRun, resumeFrameRunPlan, saveFrameRun } from "@/lib/frame-run-store";
+
+type FrameRunMode = "missing" | "all" | "retry" | "resume";
 import type { BulkFailure, BulkProgress, BulkResult, BusyState, FrameProviderInfo, MediaSource } from "./types";
 
 export interface StoryboardFramesOptions {
@@ -224,7 +226,7 @@ export function useStoryboardFrames({
 
   async function runFrames(
     sceneIds: string[],
-    mode: FrameRunMode | "resume",
+    mode: FrameRunMode,
     initialFailed: BulkFailure[] = [],
   ): Promise<void> {
     if (busy !== null) return;
@@ -245,12 +247,10 @@ export function useStoryboardFrames({
     const planned = sceneIds.length;
     const failed: BulkFailure[] = [...initialFailed];
     let pending = [...sceneIds];
-    const storedMode: FrameRunMode = mode === "resume" ? "all" : mode;
     const startedAt = new Date().toISOString();
     const persist = () =>
       saveFrameRun(projectId, {
         sceneIds: pending,
-        mode: storedMode,
         startedAt,
         failed: failed.map((item) => ({ sceneId: item.sceneId, error: item.error })),
       });

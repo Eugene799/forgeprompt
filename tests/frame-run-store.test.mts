@@ -17,24 +17,23 @@ test("parseStoredFrameRun reads a saved run and drops bad fields", () => {
   );
   assert.deepEqual(run, {
     sceneIds: ["a", "b"],
-    mode: "missing",
     startedAt: "2026-12-31T06:00:00.000Z",
     failed: [{ sceneId: "c", error: "HTTP 500" }],
   });
   assert.equal(parseStoredFrameRun(null), null);
   assert.equal(parseStoredFrameRun("not json"), null);
-  assert.equal(parseStoredFrameRun(JSON.stringify({ sceneIds: [], mode: "all", startedAt: "2026-12-31T06:00:00.000Z" })), null);
-  assert.equal(parseStoredFrameRun(JSON.stringify({ sceneIds: ["a"], mode: "all", startedAt: "bad" })), null);
-  // Unknown modes fall back to "all".
+  assert.equal(parseStoredFrameRun(JSON.stringify({ sceneIds: [], startedAt: "2026-12-31T06:00:00.000Z" })), null);
+  assert.equal(parseStoredFrameRun(JSON.stringify({ sceneIds: ["a"], startedAt: "bad" })), null);
+  // The old stored mode field is ignored, so saved runs from earlier builds still resume.
   assert.equal(
-    parseStoredFrameRun(JSON.stringify({ sceneIds: ["a"], mode: "weird", startedAt: "2026-12-31T06:00:00.000Z" }))?.mode,
-    "all",
+    parseStoredFrameRun(JSON.stringify({ sceneIds: ["a"], mode: "weird", startedAt: "2026-12-31T06:00:00.000Z" }))?.sceneIds[0],
+    "a",
   );
 });
 
 test("resumeFrameRunPlan only resumes a fresh run with pending scenes", () => {
   const startedAt = "2026-12-31T06:00:00.000Z";
-  const run = { sceneIds: ["a", "b"], mode: "all" as const, startedAt, failed: [] };
+  const run = { sceneIds: ["a", "b"], startedAt, failed: [] };
   const startMs = new Date(startedAt).getTime();
   assert.deepEqual(resumeFrameRunPlan(run, startMs + 1000), run);
   assert.equal(resumeFrameRunPlan(run, startMs + FRAME_RUN_RESUME_WINDOW_MS + 1), null);

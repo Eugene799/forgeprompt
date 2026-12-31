@@ -836,6 +836,8 @@ end;
 $$;
 
 -- Gives one unit back to a project when a generation fails and nothing was made.
+-- A row that reaches zero is removed, so a failed first spend leaves no row behind
+-- (for example, a blueprint that failed before its project row was created).
 create or replace function public.refund_project_usage(p_project_id text, p_feature text)
 returns integer
 language plpgsql
@@ -845,15 +847,21 @@ as $$
 declare
   v_user uuid := auth.uid();
   v_period date := (date_trunc('month', now() at time zone 'utc'))::date;
-  v_count integer := 0;
+  v_count integer;
 begin
   if v_user is null or coalesce(p_project_id, '') = '' or p_feature not in ('blueprint', 'frame', 'clip') then
     return 0;
   end if;
   update public.project_usage_counters
-    set count = greatest(count - 1, 0)
-    where user_id = v_user and project_id = p_project_id and feature = p_feature and period_start = v_period
+    set count = count - 1
+    where user_id = v_user and project_id = p_project_id and feature = p_feature
+      and period_start = v_period and count > 0
     returning count into v_count;
+  if coalesce(v_count, 0) = 0 then
+    delete from public.project_usage_counters
+      where user_id = v_user and project_id = p_project_id and feature = p_feature
+        and period_start = v_period and count = 0;
+  end if;
   return coalesce(v_count, 0);
 end;
 $$;
@@ -874,6 +882,26 @@ create policy "Users can read their own project usage"
   on public.project_usage_counters for select
   to authenticated
   using ((select auth.uid()) = user_id);
+
+-- Removes a project's monthly counters when the project is deleted. A foreign key
+-- is not used because a new project's blueprint unit is counted before its row exists.
+create or replace function public.delete_project_usage_counters()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  delete from public.project_usage_counters
+    where user_id = old.user_id and project_id = old.id;
+  return old;
+end;
+$$;
+
+drop trigger if exists projects_delete_usage_counters on public.projects;
+create trigger projects_delete_usage_counters
+  after delete on public.projects
+  for each row execute function public.delete_project_usage_counters();
 
 -- Applies one Stripe webhook event to user_plans in one transaction.
 -- - A repeated event id returns duplicate = true and changes nothing.
