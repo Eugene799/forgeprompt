@@ -9,6 +9,10 @@ import {
   monthlyUsageCounts,
   usageLeftSuffix,
   usageLimitMessage,
+  usageHint,
+  isUsageLimitError,
+  monthlyResetDate,
+  describeProjectUsage,
 } from "../src/lib/plans.ts";
 import {
   billingErrorStatus,
@@ -60,6 +64,34 @@ test("plan limits and prices are consistent", () => {
   assert.match(message, /Upgrade/);
   assert.match(usageLimitMessage("frame", 1), /1 key frame generation /);
   assert.match(usageLimitMessage("clip", 2), /2 video clip generations/);
+});
+
+test("usageHint warns at zero units and at the last unit", () => {
+  assert.equal(usageHint("key frames", null), null);
+  assert.equal(usageHint("key frames", { used: 1, limit: 5 }), null);
+  assert.deepEqual(usageHint("key frames", { used: 4, limit: 5 }), {
+    level: "last",
+    text: "Only 1 of your key frames is left this month",
+  });
+  assert.deepEqual(usageHint("video clips", { used: 2, limit: 2 }), {
+    level: "none",
+    text: "No video clips left this month",
+  });
+});
+
+test("isUsageLimitError finds a blocked action message", () => {
+  assert.equal(isUsageLimitError(usageLimitMessage("frame", 5)), true);
+  assert.equal(isUsageLimitError("Could not generate the frame. Please try again."), false);
+});
+
+test("monthlyResetDate shows the first day of next month in UTC", () => {
+  assert.equal(monthlyResetDate(new Date("2026-12-31T23:30:00Z")), "2027-01-01");
+  assert.equal(monthlyResetDate(new Date("2026-01-15T00:00:00Z")), "2026-02-01");
+});
+
+test("describeProjectUsage lists the units a project spent", () => {
+  assert.equal(describeProjectUsage({ blueprint: 1, frame: 3, clip: 0 }), "1 blueprint · 3 key frames · 0 video clips");
+  assert.equal(describeProjectUsage({ blueprint: 2, frame: 1, clip: 1 }), "2 blueprints · 1 key frame · 1 video clip");
 });
 
 test("paid plans map to monthly Stripe price ids", () => {

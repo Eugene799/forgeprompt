@@ -5,6 +5,7 @@ import { generateVideoClip, VIDEO_PROVIDER_NAME, VideoProviderError } from "./vi
 import type { VideoGenQuality } from "./videogen";
 import { uid } from "./format";
 import { refundUsage } from "./usage";
+import { withProviderRetry } from "./provider-retry";
 import type { ClipJob, ClipJobStatus } from "./types";
 
 /**
@@ -217,7 +218,7 @@ export async function reapStaleClipJobs(userId: string, projectId: string, clien
         row.id,
         "Clip generation stopped before it finished. The reserved clip was given back. Try again.",
       );
-      if (failed) await refundUsage("clip", supabase);
+      if (failed) await refundUsage("clip", supabase, projectId);
     } catch (err) {
       console.warn("Reap stale clip job failed", err);
     }
@@ -254,14 +255,17 @@ export async function runClipJob(input: RunClipJobInput): Promise<void> {
 
     let generated;
     try {
-      generated = await generateVideoClip({
-        imageBytes: input.imageBytes,
-        imageMimeType: input.imageMimeType,
-        prompt: input.prompt,
-        durationSec: input.durationSec,
-        aspectRatio: input.aspectRatio,
-        quality: input.quality,
-      });
+      // Short provider failures (rate limits, server errors) get a few quick retries first.
+      generated = await withProviderRetry(() =>
+        generateVideoClip({
+          imageBytes: input.imageBytes,
+          imageMimeType: input.imageMimeType,
+          prompt: input.prompt,
+          durationSec: input.durationSec,
+          aspectRatio: input.aspectRatio,
+          quality: input.quality,
+        }),
+      );
     } catch (err) {
       if (err instanceof VideoProviderError) {
         console.warn(`Video provider (${err.provider}) failed during clip job: ${err.code}`);
@@ -273,7 +277,7 @@ export async function runClipJob(input: RunClipJobInput): Promise<void> {
           ? err.message
           : "Could not generate the clip. Please try again.";
       if (await markJobFailed(client, userId, jobId, message)) {
-        await refundUsage("clip", client);
+        await refundUsage("clip", client, projectId);
       }
       return;
     }
@@ -321,7 +325,7 @@ export async function runClipJob(input: RunClipJobInput): Promise<void> {
       if (
         await markJobFailed(client, userId, jobId, "Could not generate the clip. Please try again.")
       ) {
-        await refundUsage("clip", client);
+        await refundUsage("clip", client, projectId);
       }
     } catch (inner) {
       console.error("Clip job cleanup failed", inner);

@@ -793,6 +793,88 @@ grant execute on function public.consume_usage(text) to authenticated;
 revoke all on function public.refund_usage(text) from public, anon, authenticated;
 grant execute on function public.refund_usage(text) to authenticated;
 
+-- One counter row per user, project, feature, and UTC month, so a project page can
+-- show the units that project spent this month. Older installs can run this block
+-- alone. Generation still works without these rows; only the per-project count is off.
+create table if not exists public.project_usage_counters (
+  user_id uuid not null references auth.users (id) on delete cascade,
+  project_id text not null,
+  feature text not null check (feature in ('blueprint', 'frame', 'clip')),
+  period_start date not null,
+  count integer not null default 0 check (count >= 0),
+  updated_at timestamptz not null default now(),
+  primary key (user_id, project_id, feature, period_start)
+);
+
+drop trigger if exists project_usage_counters_set_updated_at on public.project_usage_counters;
+create trigger project_usage_counters_set_updated_at
+  before update on public.project_usage_counters
+  for each row execute function public.set_updated_at();
+
+-- Adds one spent unit to a project. Called by the server after consume_usage allows it.
+create or replace function public.consume_project_usage(p_project_id text, p_feature text)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid := auth.uid();
+  v_period date := (date_trunc('month', now() at time zone 'utc'))::date;
+  v_count integer;
+begin
+  if v_user is null or coalesce(p_project_id, '') = '' or p_feature not in ('blueprint', 'frame', 'clip') then
+    return 0;
+  end if;
+  insert into public.project_usage_counters (user_id, project_id, feature, period_start, count)
+    values (v_user, p_project_id, p_feature, v_period, 1)
+    on conflict (user_id, project_id, feature, period_start) do update
+      set count = public.project_usage_counters.count + 1
+    returning count into v_count;
+  return coalesce(v_count, 0);
+end;
+$$;
+
+-- Gives one unit back to a project when a generation fails and nothing was made.
+create or replace function public.refund_project_usage(p_project_id text, p_feature text)
+returns integer
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_user uuid := auth.uid();
+  v_period date := (date_trunc('month', now() at time zone 'utc'))::date;
+  v_count integer := 0;
+begin
+  if v_user is null or coalesce(p_project_id, '') = '' or p_feature not in ('blueprint', 'frame', 'clip') then
+    return 0;
+  end if;
+  update public.project_usage_counters
+    set count = greatest(count - 1, 0)
+    where user_id = v_user and project_id = p_project_id and feature = p_feature and period_start = v_period
+    returning count into v_count;
+  return coalesce(v_count, 0);
+end;
+$$;
+
+revoke all on function public.consume_project_usage(text, text) from public, anon, authenticated;
+grant execute on function public.consume_project_usage(text, text) to authenticated;
+revoke all on function public.refund_project_usage(text, text) from public, anon, authenticated;
+grant execute on function public.refund_project_usage(text, text) to authenticated;
+
+revoke all on table public.project_usage_counters from anon, authenticated;
+grant select on table public.project_usage_counters to authenticated;
+grant all on table public.project_usage_counters to service_role;
+
+alter table public.project_usage_counters enable row level security;
+
+drop policy if exists "Users can read their own project usage" on public.project_usage_counters;
+create policy "Users can read their own project usage"
+  on public.project_usage_counters for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
 -- Applies one Stripe webhook event to user_plans in one transaction.
 -- - A repeated event id returns duplicate = true and changes nothing.
 -- - An event older than the newest applied event returns reason = 'stale'.

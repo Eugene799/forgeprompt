@@ -3,7 +3,6 @@
 import { useState } from "react";
 import type { SceneClip } from "@/lib/types";
 import type { UsageCount } from "@/lib/usage-client";
-import { usageLeftSuffix } from "@/lib/plans";
 import {
   CLIP_QUALITIES,
   DEFAULT_CLIP_QUALITY,
@@ -12,6 +11,7 @@ import {
   type ClipQuality,
 } from "@/lib/clip-quality";
 import UsageHint from "@/components/UsageHint";
+import GenerateButton from "@/components/GenerateButton";
 
 /**
  * The storyboard video clip area for one scene: the saved clip video (or a
@@ -66,7 +66,6 @@ export default function SceneClipPreview({
   const qualityInfo = clipQualityInfo(quality);
   const creditEstimate = clipCreditEstimate(quality, durationSec);
   const broken = clip !== undefined && failedUrl === clip.url;
-  const left = usageLeftSuffix(usage);
   // A clip with no key frame came from Pexels stock video, not image-to-video.
   const isStock = Boolean(clip && !clip.frameId);
 
@@ -161,30 +160,32 @@ export default function SceneClipPreview({
         Est. {creditEstimate} VideoGen credits for {durationSec}s · uses 1 video clip
       </p>
       <div className="flex w-full flex-wrap gap-1.5 sm:w-auto sm:justify-end">
-        <button
-          type="button"
+        <GenerateButton
+          label={clip ? "↻ Regenerate clip" : `＋ Generate ${durationSec}s clip`}
+          busyLabel="Generating clip…"
+          busy={generating}
+          usage={usage}
           onClick={() => onGenerate(quality)}
           disabled={busy || !promptPresent || !hasFrame || !configured}
           className="btn btn-ghost btn-sm flex-1 whitespace-nowrap sm:flex-none"
           title={buttonTitle}
-        >
-          {generating ? "Generating clip…" : `${clip ? "↻ Regenerate clip" : `＋ Generate ${durationSec}s clip`}${left}`}
-        </button>
-        <button
-          type="button"
-          onClick={onGenerateStock}
-          disabled={busy || !promptPresent || !stockConfigured}
-          className="btn btn-ghost btn-sm flex-1 whitespace-nowrap sm:flex-none"
-          title={
-            !promptPresent
-              ? "Write a video prompt for this scene first"
-              : !stockConfigured
-                ? "Stock videos are not set up yet"
+        />
+        {stockConfigured && (
+          <GenerateButton
+            label="🎞 Stock video"
+            busyLabel="Working…"
+            busy={generating}
+            usage={usage}
+            onClick={onGenerateStock}
+            disabled={busy || !promptPresent}
+            className="btn btn-ghost btn-sm flex-1 whitespace-nowrap sm:flex-none"
+            title={
+              !promptPresent
+                ? "Write a video prompt for this scene first"
                 : "Find a Pexels stock video from this scene's video prompt (no continuity lock)"
-          }
-        >
-          {generating ? "Working…" : `🎞 Stock video${left}`}
-        </button>
+            }
+          />
+        )}
       </div>
       <UsageHint label="video clips" usage={usage} className="sm:justify-end sm:text-right" />
       {clip && !broken && (

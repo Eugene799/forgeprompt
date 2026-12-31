@@ -97,7 +97,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     }
 
     if (body.action === "full") {
-      const used = await consumeUsage("blueprint");
+      const used = await consumeUsage("blueprint", id);
       if (!used.allowed) {
         return NextResponse.json(
           { error: usageLimitMessage("blueprint", used.limit), code: "usage_limit" },
@@ -112,7 +112,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           : await generateBlueprint(nextSettings);
       } catch (err) {
         // Nothing was saved, so the reserved blueprint generation goes back.
-        await refundUsage("blueprint");
+        await refundUsage("blueprint", undefined, id);
         throw err;
       }
       const label = guided ? `Before guided blueprint rewrite: ${quotedGuidance(guidance)}` : "Before blueprint regeneration";

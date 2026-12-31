@@ -6,7 +6,7 @@ import { formatDuration, readingSeconds, sceneRange } from "@/lib/format";
 import { NARRATION_STYLES } from "@/lib/options";
 import type { NarrationStyle } from "@/lib/types";
 import UsageHint from "@/components/UsageHint";
-import { usageLeftSuffix } from "@/lib/plans";
+import GenerateButton from "@/components/GenerateButton";
 import type { PanelProps } from "./types";
 
 const DELIVERY: Record<string, string> = {
@@ -67,14 +67,15 @@ export default function NarrationPanel({ project, updateBlueprint, callGenerate,
             </p>
             {(styleChanged || busy?.type === "full") && (
               <div className="mt-3 flex flex-col items-start gap-1">
-                <button
-                  type="button"
+                <GenerateButton
+                  label="Apply style and rewrite blueprint"
+                  busyLabel="Rewriting…"
+                  busy={busy?.type === "full"}
+                  usage={usage?.usage.blueprint}
                   onClick={() => void callGenerate({ action: "full", settings: { narrationStyle: styleChoice as NarrationStyle } })}
                   disabled={busy !== null}
                   className="btn btn-primary btn-sm"
-                >
-                  {busy?.type === "full" ? "Rewriting…" : `Apply style and rewrite blueprint${usageLeftSuffix(usage?.usage.blueprint)}`}
-                </button>
+                />
                 <UsageHint label="blueprint generations" usage={usage?.usage.blueprint} />
               </div>
             )}

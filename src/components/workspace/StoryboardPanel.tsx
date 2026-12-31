@@ -10,8 +10,10 @@ import RewriteControl from "./RewriteControl";
 import SceneFramePreview from "./SceneFramePreview";
 import SceneClipPreview from "./SceneClipPreview";
 import BulkGeneratePreview, { type BulkPreviewSkipped, type BulkPreviewTarget } from "./BulkGeneratePreview";
+import Link from "next/link";
 import UsageHint from "@/components/UsageHint";
-import { usageLeftSuffix } from "@/lib/plans";
+import GenerateButton from "@/components/GenerateButton";
+import { isUsageLimitError } from "@/lib/plans";
 import { clipDurationForScene, clipPromptForScene } from "@/lib/clip-prompt";
 import { DEFAULT_CLIP_QUALITY, type ClipQuality } from "@/lib/clip-quality";
 import { summarizeBulkFailureRun } from "@/lib/bulk-plan";
@@ -152,6 +154,14 @@ function BulkFailureBanner({
           </li>
         ))}
       </ul>
+      {result.failed.some((item) => isUsageLimitError(item.error)) && (
+        <p className="mt-2 text-[11px]">
+          <Link href="/account" className="font-semibold text-amber-200 underline hover:text-white">
+            Upgrade in Account
+          </Link>{" "}
+          to make the failed items.
+        </p>
+      )}
     </div>
   );
 }
@@ -483,15 +493,13 @@ export default function StoryboardPanel({
           </button>
           {missingFrames.length > 0 && frames !== null && (
             <div className="flex flex-col items-start gap-1 sm:items-end">
-              <button
-                type="button"
+              <GenerateButton
+                label={`🖼 Generate ${missingFrames.length} missing ${missingFrames.length === 1 ? "frame" : "frames"}`}
+                usage={usage?.usage.frame}
                 onClick={() => void generateMissingFrames()}
                 disabled={busy !== null || !framesConfigured}
-                className="btn btn-ghost btn-sm"
                 title={framesConfigured ? "Generate a key frame for each scene that has none" : "Frame generation is not set up yet"}
-              >
-                🖼 Generate {missingFrames.length} missing {missingFrames.length === 1 ? "frame" : "frames"}{usageLeftSuffix(usage?.usage.frame)}
-              </button>
+              />
               <UsageHint label="key frames" usage={usage?.usage.frame} />
             </div>
           )}

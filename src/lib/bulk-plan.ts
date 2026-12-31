@@ -3,6 +3,28 @@ import { clipCreditEstimate, type ClipQuality } from "./clip-quality.ts";
 
 /** Plan math for a Generate all run, shared by the preview and its tests. */
 
+/** One scene that failed during a Generate all run. */
+export interface BulkFailure {
+  sceneId: string;
+  /** Scene number when the failure was recorded, or 0 when the scene is gone. */
+  sceneNumber: number;
+  title: string;
+  error: string;
+}
+
+/** Outcome of a Generate all run. The failure banner uses it to retry only the items that failed. */
+export interface BulkResult {
+  /** Items the run was asked to make. */
+  planned: number;
+  /** Items saved by this run. */
+  made: number;
+  failed: BulkFailure[];
+  /** True when Stop ended the run before every item was attempted. */
+  stopped: boolean;
+  /** True for a run that retried earlier failed items. */
+  retry: boolean;
+}
+
 export interface BulkPlanSummary {
   /** Items the run wants to make. */
   planned: number;

@@ -50,6 +50,7 @@ const clipMp4 = Buffer.from("000000186674797069736f6d0000020069736f6d", "hex");
 const imageRequests: Array<{ prompt: string; aspectRatio: unknown; quality: string; auth: string }> = [];
 const clipExecutions = new Map<string, { prompt: string; startedAt: number }>();
 let clipVideoToolCount = 0;
+let failedClipToolCount = 0;
 let clipUploadCount = 0;
 let lastClipQuality = "";
 
@@ -212,6 +213,7 @@ before(async () => {
       }
       lastClipQuality = quality;
       if (prompt.includes("TRIGGER_VIDEO_FAIL")) {
+        failedClipToolCount += 1;
         res.writeHead(503, { "content-type": "application/json" });
         res.end(JSON.stringify({ message: "Service unavailable", code: "internal_error" }));
         return;
@@ -1122,6 +1124,7 @@ test("project creation and access guards", { timeout: 180_000 }, async (t) => {
       body: { blueprint: rateBlueprint },
     });
     assert.equal(ratePatch.status, 200, JSON.stringify(ratePatch.body));
+    const imageCallsBeforeRateLimit = imageRequests.length;
     const rateLimited = await ownerSession.request(`/api/projects/${frameProjectId}/frames`, {
       method: "POST",
       body: { sceneId: sceneTwo.id },
@@ -1130,6 +1133,11 @@ test("project creation and access guards", { timeout: 180_000 }, async (t) => {
     assert.equal(rateLimited.body.code, "rate_limit");
     assert.match(rateLimited.body.error, /VideoGen usage limit reached/);
     assert.ok(!String(rateLimited.body.error).includes("test-videogen-key"));
+    assert.equal(
+      imageRequests.length - imageCallsBeforeRateLimit,
+      3,
+      "a short provider rate limit is retried before the frame fails",
+    );
 
     const policyBlueprint = structuredClone(ratePatch.body.project.blueprint);
     policyBlueprint.scenes[1].imagePrompt = "TRIGGER_POLICY cinematic storm over the harbor.";
@@ -1332,6 +1340,7 @@ test("project creation and access guards", { timeout: 180_000 }, async (t) => {
 
       // 1. A failed provider call marks the job failed and gives the reserved clip back.
       await setVideoPrompt(sceneOne.id, "TRIGGER_VIDEO_FAIL slow push-in on the harbor.");
+      const clipCallsBeforeFail = failedClipToolCount;
       const failedStart = await session.request(`/api/projects/${projectId}/clips`, {
         method: "POST",
         body: { sceneId: sceneOne.id },
@@ -1346,6 +1355,11 @@ test("project creation and access guards", { timeout: 180_000 }, async (t) => {
       assert.equal(failedJob.job.clipId, "");
       assert.equal(await clipUsage(), 0, "the failed job refunds the reserved clip");
       assert.equal(failedJob.clips.length, 0);
+      assert.equal(
+        failedClipToolCount - clipCallsBeforeFail,
+        3,
+        "a short provider server error is retried before the clip job fails",
+      );
 
       // 2. A slow job runs in the background. Polling shows progress, a refresh
       //    lists the active job, and a repeated start reuses it without extra usage.
@@ -2105,6 +2119,92 @@ test("concurrent generation requests respect monthly limits and clip job dedupe"
     for (const id of projectIds) {
       await session.request(`/api/projects/${id}`, { method: "DELETE" }).catch(() => {});
     }
+  }
+});
+
+test("project usage route reports one project's monthly units and guards access", { timeout: 90_000 }, async (t) => {
+  const suffix = `${Date.now()}-${randomUUID().slice(0, 8)}`;
+  const password = `Pf-${randomUUID()}`;
+  const ownerSession = new Session();
+  const otherSession = new Session();
+  let projectId = "";
+
+  // The new per-project table is installed by running supabase/schema.sql. Until then
+  // the route still answers, with zero counts. The count checks run when it is installed.
+  const serviceKey = envValue("SUPABASE_SERVICE_ROLE_KEY");
+  const supabaseUrl = envValue("NEXT_PUBLIC_SUPABASE_URL") ?? envValue("SUPABASE_URL");
+  let perProjectTableInstalled = false;
+  if (serviceKey && supabaseUrl) {
+    const probe = await fetch(`${supabaseUrl.replace(/\/+$/, "")}/rest/v1/project_usage_counters?select=project_id&limit=1`, {
+      headers: { apikey: serviceKey, Authorization: `Bearer ${serviceKey}` },
+    }).catch(() => null);
+    perProjectTableInstalled = probe?.status === 200;
+  }
+  t.diagnostic(`project_usage_counters installed: ${perProjectTableInstalled}`);
+
+  try {
+    const anonymous = await new Session().request("/api/projects/prj_missing/usage");
+    assert.equal(anonymous.status, 401);
+    assert.equal(anonymous.body.error, "Not signed in.");
+
+    const signup = await ownerSession.request("/api/auth/signup", {
+      method: "POST",
+      body: { name: "Usage Owner", email: `pf-api-pusage-owner-${suffix}@example.com`, password },
+    });
+    assert.equal(signup.status, 200, JSON.stringify(signup.body));
+    const otherSignup = await otherSession.request("/api/auth/signup", {
+      method: "POST",
+      body: { name: "Usage Other", email: `pf-api-pusage-other-${suffix}@example.com`, password },
+    });
+    assert.equal(otherSignup.status, 200, JSON.stringify(otherSignup.body));
+
+    const created = await ownerSession.request("/api/projects", {
+      method: "POST",
+      body: {
+        idea: "A paper boat crosses a quiet pond at sunrise.",
+        contentType: "short-form",
+        format: "15s",
+        sceneCount: 1,
+        durationSec: 15,
+      },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    projectId = created.body.project.id as string;
+    const sceneId = created.body.project.blueprint.scenes[0].id as string;
+
+    const missing = await ownerSession.request("/api/projects/prj_missing/usage");
+    assert.equal(missing.status, 404, JSON.stringify(missing.body));
+    assert.equal(missing.body.error, "Project not found.");
+    const other = await otherSession.request(`/api/projects/${projectId}/usage`);
+    assert.equal(other.status, 404, JSON.stringify(other.body));
+
+    const fresh = await ownerSession.request(`/api/projects/${projectId}/usage`);
+    assert.equal(fresh.status, 200, JSON.stringify(fresh.body));
+    const freshUsage = fresh.body.usage as { blueprint: number; frame: number; clip: number };
+    assert.deepEqual(Object.keys(freshUsage).sort(), ["blueprint", "clip", "frame"]);
+    for (const value of Object.values(freshUsage)) {
+      assert.ok(Number.isInteger(value) && value >= 0, `usage count is a whole number: ${JSON.stringify(freshUsage)}`);
+    }
+    if (perProjectTableInstalled) {
+      assert.deepEqual(freshUsage, { blueprint: 1, frame: 0, clip: 0 }, "creating the project counts one blueprint");
+    }
+
+    const frame = await ownerSession.request(`/api/projects/${projectId}/frames`, {
+      method: "POST",
+      body: { sceneId },
+    });
+    assert.equal(frame.status, 200, JSON.stringify(frame.body));
+    const afterFrame = await ownerSession.request(`/api/projects/${projectId}/usage`);
+    assert.equal(afterFrame.status, 200, JSON.stringify(afterFrame.body));
+    if (perProjectTableInstalled) {
+      assert.deepEqual(
+        afterFrame.body.usage,
+        { blueprint: 1, frame: 1, clip: 0 },
+        "one saved frame counts one frame for the project",
+      );
+    }
+  } finally {
+    if (projectId) await ownerSession.request(`/api/projects/${projectId}`, { method: "DELETE" }).catch(() => {});
   }
 });
 

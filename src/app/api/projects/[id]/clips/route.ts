@@ -15,6 +15,7 @@ import { uid } from "@/lib/format";
 import type { SceneClip } from "@/lib/types";
 import { consumeUsage, refundUsage } from "@/lib/usage";
 import { usageLimitMessage } from "@/lib/plans";
+import { withProviderRetry } from "@/lib/provider-retry";
 
 function providerInfo() {
   return { ...videoProviderInfo(), stock: pexelsProviderInfo() };
@@ -104,7 +105,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       );
     }
 
-    const used = await consumeUsage("clip");
+    const used = await consumeUsage("clip", id);
     if (!used.allowed) {
       return NextResponse.json(
         { error: usageLimitMessage("clip", used.limit), code: "usage_limit" },
@@ -114,13 +115,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     let stock;
     try {
-      stock = await generateStockVideo({
-        query: searchQuery,
-        aspectRatio: project.aspectRatio,
-        targetDurationSec: durationSec,
-      });
+      stock = await withProviderRetry(() =>
+        generateStockVideo({
+          query: searchQuery,
+          aspectRatio: project.aspectRatio,
+          targetDurationSec: durationSec,
+        }),
+      );
     } catch (err) {
-      await refundUsage("clip");
+      await refundUsage("clip", undefined, id);
       if (err instanceof StockProviderError) {
         console.warn(`Stock provider (${err.provider}) failed during clip search: ${err.code}`);
         return NextResponse.json({ error: err.message, code: err.code }, { status: err.httpStatus });
@@ -227,7 +230,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
   if (!accessToken) return NextResponse.json({ error: "Not signed in." }, { status: 401 });
 
-  const used = await consumeUsage("clip");
+  const used = await consumeUsage("clip", id);
   if (!used.allowed) {
     return NextResponse.json(
       { error: usageLimitMessage("clip", used.limit), code: "usage_limit" },
@@ -240,7 +243,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     job = await createClipJob(user.id, id, sceneId);
   } catch (err) {
     // No job was saved, so the reserved video clip goes back.
-    await refundUsage("clip");
+    await refundUsage("clip", undefined, id);
     try {
       const existing = await getActiveClipJob(user.id, id);
       if (existing && existing.sceneId === sceneId) {

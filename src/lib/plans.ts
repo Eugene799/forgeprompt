@@ -81,3 +81,43 @@ export function usageLimitMessage(feature: UsageFeature, limit: number): string 
   const noun = FEATURE_LABELS[feature];
   return `You have used all ${limit} ${noun}${limit === 1 ? "" : "s"} included in your plan this month. Upgrade your plan in Account to keep going.`;
 }
+
+export interface UsageHintInfo {
+  level: "last" | "none";
+  text: string;
+}
+
+/**
+ * Note shown next to a Generate button when no units are left (none), or when
+ * only one unit is left (last). Null while more than one unit is left.
+ */
+export function usageHint(label: string, usage: { used: number; limit: number } | null | undefined): UsageHintInfo | null {
+  if (!usage) return null;
+  const { left } = monthlyUsageCounts(usage.used, usage.limit);
+  if (left === 0) return { level: "none", text: `No ${label} left this month` };
+  if (left === 1) return { level: "last", text: `Only 1 of your ${label} is left this month` };
+  return null;
+}
+
+/** True when an error message says the monthly plan limit blocked the action. */
+export function isUsageLimitError(message: string): boolean {
+  return /included in your plan this month/i.test(message) || /upgrade your plan in account/i.test(message);
+}
+
+/** First day of next month in UTC, as YYYY-MM-DD. Monthly limits reset on this day. */
+export function monthlyResetDate(now: Date = new Date()): string {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString().slice(0, 10);
+}
+
+/** Short text with the units one project spent this month. */
+export function describeProjectUsage(counts: Record<UsageFeature, number>): string {
+  const count = (value: unknown): number => Math.max(0, Math.floor(Number(value) || 0));
+  const blueprint = count(counts.blueprint);
+  const frame = count(counts.frame);
+  const clip = count(counts.clip);
+  return [
+    `${blueprint} ${blueprint === 1 ? "blueprint" : "blueprints"}`,
+    `${frame} key ${frame === 1 ? "frame" : "frames"}`,
+    `${clip} video ${clip === 1 ? "clip" : "clips"}`,
+  ].join(" · ");
+}

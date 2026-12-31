@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import type { Blueprint, SceneFrame } from "@/lib/types";
 import { notifyUsageChanged } from "@/lib/usage-client";
 import { bulkFailureFor } from "@/lib/bulk-plan";
+import { clearBulkRun, loadBulkRun, saveBulkRun } from "@/lib/bulk-failure-store";
+import { clearFrameRun, loadFrameRun, resumeFrameRunPlan, saveFrameRun, type FrameRunMode } from "@/lib/frame-run-store";
 import type { BulkFailure, BulkProgress, BulkResult, BusyState, FrameProviderInfo, MediaSource } from "./types";
 
 export interface StoryboardFramesOptions {
@@ -50,14 +52,49 @@ export function useStoryboardFrames({
   const [frameProgress, setFrameProgress] = useState<BulkProgress | null>(null);
   const [frameResult, setFrameResult] = useState<BulkResult | null>(null);
   const stopRequested = useRef(false);
+  const alive = useRef(true);
+  const resumeStarted = useRef(false);
 
   useEffect(() => {
-    void refreshFrames();
+    alive.current = true;
+    void (async () => {
+      const loaded = await loadFrames();
+      if (!alive.current || resumeStarted.current) return;
+      resumeStarted.current = true;
+      await resumeStoredRun(loaded);
+    })();
+    return () => {
+      alive.current = false;
+    };
     // Load the saved storyboard frames each time the project page opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function refreshFrames(): Promise<void> {
+  useEffect(() => {
+    // Bring back the last failure list after a refresh, but drop scenes that can no longer run.
+    const stored = loadBulkRun("frames", projectId);
+    if (!stored) return;
+    const scenes = blueprint?.scenes;
+    const ready = scenes
+      ? new Set(scenes.filter((scene) => scene.imagePrompt.trim()).map((scene) => scene.id))
+      : null;
+    if (!ready) {
+      setFrameResult(stored);
+      return;
+    }
+    const failed = stored.failed
+      .filter((item) => ready.has(item.sceneId))
+      .map((item) => bulkFailureFor(scenes, item.sceneId, item.error));
+    if (failed.length === 0) {
+      clearBulkRun("frames", projectId);
+      return;
+    }
+    setFrameResult({ ...stored, failed });
+    // Load the saved failure list once for this project.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
+
+  async function loadFrames(): Promise<SceneFrame[] | null> {
     setFramesError("");
     try {
       const res = await fetch(`/api/projects/${projectId}/frames`);
@@ -68,13 +105,53 @@ export function useStoryboardFrames({
       };
       if (!res.ok || !Array.isArray(data.frames)) {
         setFramesError(data.error || "Could not load the storyboard frames. Please try again.");
-        return;
+        return null;
       }
       setFrames(data.frames);
       if (data.imageProvider) setFrameProvider(data.imageProvider);
+      return data.frames;
     } catch {
       setFramesError("Network error. Could not load the storyboard frames.");
+      return null;
     }
+  }
+
+  async function refreshFrames(): Promise<void> {
+    await loadFrames();
+  }
+
+  /**
+   * Picks up a bulk frame run that a page refresh interrupted. A scene that was
+   * in flight when the page reloaded may already be saved, so it is skipped.
+   */
+  async function resumeStoredRun(loaded: SceneFrame[] | null): Promise<void> {
+    const stored = resumeFrameRunPlan(loadFrameRun(projectId));
+    if (!stored) {
+      clearFrameRun(projectId);
+      return;
+    }
+    if (busy !== null) return;
+    const scenes = blueprint?.scenes;
+    if (!scenes) return;
+    const ready = new Set(scenes.filter((scene) => scene.imagePrompt.trim()).map((scene) => scene.id));
+    let pending = stored.sceneIds.filter((id) => ready.has(id));
+    const failing = stored.failed
+      .filter((item) => ready.has(item.sceneId))
+      .map((item) => bulkFailureFor(scenes, item.sceneId, item.error));
+    const savedAt = new Map(
+      (loaded ?? []).map((frame) => [frame.sceneId, new Date(frame.createdAt).getTime()] as const),
+    );
+    const startedMs = new Date(stored.startedAt).getTime();
+    while (pending.length > 0) {
+      const savedMs = savedAt.get(pending[0]);
+      if (savedMs !== undefined && Number.isFinite(savedMs) && savedMs >= startedMs) pending = pending.slice(1);
+      else break;
+    }
+    if (pending.length === 0 && failing.length === 0) {
+      clearFrameRun(projectId);
+      return;
+    }
+    await runFrames(pending, "resume", failing);
   }
 
   async function requestFrame(
@@ -145,32 +222,74 @@ export function useStoryboardFrames({
     setFrameProgress((prev) => (prev ? { ...prev, stopping: true } : prev));
   }
 
-  async function runFrames(sceneIds: string[], mode: "missing" | "all" | "retry"): Promise<void> {
-    if (busy !== null || sceneIds.length === 0) return;
+  async function runFrames(
+    sceneIds: string[],
+    mode: FrameRunMode | "resume",
+    initialFailed: BulkFailure[] = [],
+  ): Promise<void> {
+    if (busy !== null) return;
+    if (sceneIds.length === 0) {
+      if (initialFailed.length > 0) {
+        const outcome: BulkResult = { planned: initialFailed.length, made: 0, failed: initialFailed, stopped: false, retry: false };
+        setFrameResult(outcome);
+        saveBulkRun("frames", projectId, outcome);
+      }
+      clearFrameRun(projectId);
+      return;
+    }
     setGenError("");
     setNotice(null);
     setFrameResult(null);
+    clearBulkRun("frames", projectId);
     stopRequested.current = false;
     const planned = sceneIds.length;
-    const failed: BulkFailure[] = [];
+    const failed: BulkFailure[] = [...initialFailed];
+    let pending = [...sceneIds];
+    const storedMode: FrameRunMode = mode === "resume" ? "all" : mode;
+    const startedAt = new Date().toISOString();
+    const persist = () =>
+      saveFrameRun(projectId, {
+        sceneIds: pending,
+        mode: storedMode,
+        startedAt,
+        failed: failed.map((item) => ({ sceneId: item.sceneId, error: item.error })),
+      });
+    // Save the run before the first request so a refresh can resume the rest.
+    persist();
     let done = 0;
     let made = 0;
+    let interrupted = false;
     setFrameProgress({ done: 0, total: planned, stopping: false });
     try {
       for (let i = 0; i < planned; i++) {
         if (stopRequested.current) break;
+        if (!alive.current) {
+          interrupted = true;
+          break;
+        }
         const sceneId = sceneIds[i];
         setBusy({ type: "bulk-frames", sceneId });
         setFrameProgress({ done, total: planned, stopping: stopRequested.current });
         const result = await requestFrame(sceneId);
+        if (!alive.current) {
+          // The page closed during this scene. Keep it pending so the next load checks it.
+          interrupted = true;
+          break;
+        }
         done = i + 1;
+        pending = pending.filter((id) => id !== sceneId);
         // One failed scene does not stop the run. Keep its error for the retry list.
         if (result.ok) made += 1;
         else failed.push(bulkFailureFor(blueprint?.scenes, sceneId, result.error));
+        persist();
         setFrameProgress({ done, total: planned, stopping: stopRequested.current });
       }
+      if (interrupted) return;
       const stopped = stopRequested.current && done < planned;
-      setFrameResult({ planned, made, failed, stopped, retry: mode === "retry" });
+      const outcome: BulkResult = { planned, made, failed, stopped, retry: mode === "retry" };
+      setFrameResult(outcome);
+      saveBulkRun("frames", projectId, outcome);
+      clearFrameRun(projectId);
       // With failed items, the failure banner shows the summary and the Retry button.
       if (failed.length === 0) {
         if (stopped) {
@@ -182,19 +301,20 @@ export function useStoryboardFrames({
             undo: false,
           });
         } else {
-          setNotice({
-            text: `${
-              mode === "missing"
-                ? `${made} missing key ${made === 1 ? "frame was" : "frames were"}`
-                : `${made} key ${made === 1 ? "frame was" : "frames were"}`
-            } generated and saved with this project.`,
-            undo: false,
-          });
+          const what =
+            mode === "missing"
+              ? `${made} missing key ${made === 1 ? "frame was" : "frames were"}`
+              : mode === "resume"
+                ? `Resumed the run: ${made} key ${made === 1 ? "frame was" : "frames were"}`
+                : `${made} key ${made === 1 ? "frame was" : "frames were"}`;
+          setNotice({ text: `${what} generated and saved with this project.`, undo: false });
         }
       }
     } finally {
-      setBusy(null);
-      setFrameProgress(null);
+      if (alive.current) {
+        setBusy(null);
+        setFrameProgress(null);
+      }
       stopRequested.current = false;
     }
   }
@@ -222,6 +342,7 @@ export function useStoryboardFrames({
     const sceneIds = (frameResult?.failed ?? []).map((item) => item.sceneId).filter((id) => stillValid.has(id));
     if (sceneIds.length === 0) {
       setFrameResult(null);
+      clearBulkRun("frames", projectId);
       return;
     }
     await runFrames(sceneIds, "retry");
@@ -229,6 +350,7 @@ export function useStoryboardFrames({
 
   function dismissFrameResult(): void {
     setFrameResult(null);
+    clearBulkRun("frames", projectId);
   }
 
   return {

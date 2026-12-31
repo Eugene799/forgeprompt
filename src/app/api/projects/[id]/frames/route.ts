@@ -9,6 +9,7 @@ import { uid } from "@/lib/format";
 import type { SceneFrame } from "@/lib/types";
 import { consumeUsage, refundUsage } from "@/lib/usage";
 import { usageLimitMessage } from "@/lib/plans";
+import { withProviderRetry } from "@/lib/provider-retry";
 
 function providerInfo() {
   return { ...imageProviderInfo(), stock: pexelsProviderInfo() };
@@ -71,7 +72,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     );
   }
 
-  const used = await consumeUsage("frame");
+  const used = await consumeUsage("frame", id);
   if (!used.allowed) {
     return NextResponse.json(
       { error: usageLimitMessage("frame", used.limit), code: "usage_limit" },
@@ -89,11 +90,11 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   try {
     generated =
       source === "stock"
-        ? await generateStockImage({ query: imagePrompt, aspectRatio: project.aspectRatio })
-        : await generateFrameImage({ prompt: imagePrompt, aspectRatio: project.aspectRatio });
+        ? await withProviderRetry(() => generateStockImage({ query: imagePrompt, aspectRatio: project.aspectRatio }))
+        : await withProviderRetry(() => generateFrameImage({ prompt: imagePrompt, aspectRatio: project.aspectRatio }));
   } catch (err) {
     // No image was made, so the reserved key frame goes back.
-    await refundUsage("frame");
+    await refundUsage("frame", undefined, id);
     if (err instanceof StockProviderError) {
       console.warn(`Stock provider (${err.provider}) failed during frame generation: ${err.code}`);
       return NextResponse.json({ error: err.message, code: err.code }, { status: err.httpStatus });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { monthlyUsageCounts } from "@/lib/plans";
+import { monthlyResetDate, monthlyUsageCounts } from "@/lib/plans";
 
 interface UsageCount {
   used: number;
@@ -118,7 +118,7 @@ export default function BillingPanel() {
         <div>
           <h2 className="text-lg font-semibold text-white">Plan and usage</h2>
           <p className="mt-1 text-sm text-slate-400">
-            Limits reset on the first day of each month (UTC).
+            Limits reset on {monthlyResetDate()} (first day of next month, UTC).
             {data ? ` Current plan: ${data.planName}.` : ""}
           </p>
         </div>

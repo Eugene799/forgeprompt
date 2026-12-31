@@ -82,6 +82,35 @@ export async function getBillingAccount(userId: string): Promise<BillingAccount>
   return account;
 }
 
+/** Units one project spent this month: blueprint, key frame, and video clip. */
+export type ProjectUsage = Record<UsageFeature, number>;
+
+/** Reads how many units one project spent this month. */
+export async function getProjectUsage(userId: string, projectId: string): Promise<ProjectUsage> {
+  const counts: ProjectUsage = { blueprint: 0, frame: 0, clip: 0 };
+  try {
+    const supabase = await createSupabaseServerClient();
+    const { data, error } = await supabase
+      .from("project_usage_counters")
+      .select("feature, count")
+      .eq("user_id", userId)
+      .eq("project_id", projectId)
+      .eq("period_start", currentPeriodStart());
+    if (error) {
+      console.warn("Project usage read unavailable.", error.message);
+      return counts;
+    }
+    for (const row of (data ?? []) as Array<{ feature?: string; count?: number }>) {
+      if (row.feature === "blueprint" || row.feature === "frame" || row.feature === "clip") {
+        counts[row.feature] = Math.max(0, Number(row.count) || 0);
+      }
+    }
+  } catch (err) {
+    console.warn("Project usage read failed.", err);
+  }
+  return counts;
+}
+
 /** Reads the user's plan and this month's usage. */
 export async function getBillingSummary(userId: string, billingEnabled: boolean): Promise<BillingSummary> {
   const account = await getBillingAccount(userId);
@@ -117,40 +146,56 @@ export async function getBillingSummary(userId: string, billingEnabled: boolean)
   };
 }
 
+/** Upserts one project counter when the project usage tables are installed. */
+async function bumpProjectUsage(projectId: string, feature: UsageFeature, delta: 1 | -1): Promise<void> {
+  if (!projectId) return;
+  try {
+    const supabase = await createSupabaseServerClient();
+    const fn = delta > 0 ? "consume_project_usage" : "refund_project_usage";
+    const { error } = await supabase.rpc(fn, { p_project_id: projectId, p_feature: feature });
+    if (error) console.warn("Project usage counter unavailable.", error.message);
+  } catch (err) {
+    console.warn("Project usage counter failed.", err);
+  }
+}
+
 /**
  * Reserves one generation for the signed-in user. Returns allowed: false when
  * the monthly limit is reached. If the usage tables are not installed yet, the
  * call is allowed so generation keeps working, with a warning in the log.
+ * When `projectId` is given, the project's own monthly count goes up too.
  */
-export async function consumeUsage(feature: UsageFeature): Promise<ConsumeResult> {
+export async function consumeUsage(feature: UsageFeature, projectId?: string): Promise<ConsumeResult> {
   const supabase = await createSupabaseServerClient();
+  let result: ConsumeResult = { allowed: true, used: 0, limit: 0 };
   try {
     const { data, error } = await supabase.rpc("consume_usage", { p_feature: feature });
     if (error) {
       console.warn("Usage limit check unavailable; allowing the request.", error.message);
-      return { allowed: true, used: 0, limit: 0 };
+    } else {
+      const row = (Array.isArray(data) ? data[0] : data) as
+        | { allowed?: unknown; used?: unknown; limit_value?: unknown }
+        | null
+        | undefined;
+      if (!row || typeof row.allowed !== "boolean") {
+        console.warn("Usage limit check returned an unexpected result; allowing the request.");
+      } else {
+        result = {
+          allowed: row.allowed,
+          used: Math.max(0, Number(row.used) || 0),
+          limit: Math.max(0, Number(row.limit_value) || 0),
+        };
+      }
     }
-    const row = (Array.isArray(data) ? data[0] : data) as
-      | { allowed?: unknown; used?: unknown; limit_value?: unknown }
-      | null
-      | undefined;
-    if (!row || typeof row.allowed !== "boolean") {
-      console.warn("Usage limit check returned an unexpected result; allowing the request.");
-      return { allowed: true, used: 0, limit: 0 };
-    }
-    return {
-      allowed: row.allowed,
-      used: Math.max(0, Number(row.used) || 0),
-      limit: Math.max(0, Number(row.limit_value) || 0),
-    };
   } catch (err) {
     console.warn("Usage limit check failed; allowing the request.", err);
-    return { allowed: true, used: 0, limit: 0 };
   }
+  if (result.allowed && projectId) await bumpProjectUsage(projectId, feature, 1);
+  return result;
 }
 
 /** Gives one reserved generation back after a failure that made nothing. */
-export async function refundUsage(feature: UsageFeature, client?: SupabaseClient): Promise<void> {
+export async function refundUsage(feature: UsageFeature, client?: SupabaseClient, projectId?: string): Promise<void> {
   const supabase = client ?? (await createSupabaseServerClient());
   try {
     const { error } = await supabase.rpc("refund_usage", { p_feature: feature });
@@ -158,4 +203,5 @@ export async function refundUsage(feature: UsageFeature, client?: SupabaseClient
   } catch (err) {
     console.warn("Usage refund failed.", err);
   }
+  if (projectId) await bumpProjectUsage(projectId, feature, -1);
 }

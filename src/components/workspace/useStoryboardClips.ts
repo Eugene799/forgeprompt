@@ -5,6 +5,7 @@ import type { Blueprint, ClipJob, SceneClip } from "@/lib/types";
 import { notifyUsageChanged } from "@/lib/usage-client";
 import { DEFAULT_CLIP_QUALITY, type ClipQuality } from "@/lib/clip-quality";
 import { bulkFailureFor } from "@/lib/bulk-plan";
+import { clearBulkRun, loadBulkRun, saveBulkRun } from "@/lib/bulk-failure-store";
 import type { BulkFailure, BulkProgress, BulkResult, BusyState, ClipProviderInfo, MediaSource } from "./types";
 
 export interface StoryboardClipsOptions {
@@ -85,6 +86,29 @@ export function useStoryboardClips({
     // Load the saved storyboard clips each time the project page opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    // Bring back the last failure list after a refresh, but drop scenes that are gone.
+    const stored = loadBulkRun("clips", projectId);
+    if (!stored) return;
+    retryQuality.current = stored.quality ?? DEFAULT_CLIP_QUALITY;
+    const scenes = blueprint?.scenes;
+    if (!scenes) {
+      setClipResult(stored);
+      return;
+    }
+    const inProject = new Set(scenes.map((scene) => scene.id));
+    const failed = stored.failed
+      .filter((item) => inProject.has(item.sceneId))
+      .map((item) => bulkFailureFor(scenes, item.sceneId, item.error));
+    if (failed.length === 0) {
+      clearBulkRun("clips", projectId);
+      return;
+    }
+    setClipResult({ ...stored, failed });
+    // Load the saved failure list once for this project.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
 
   function sceneLabel(sceneId: string): string {
     return blueprint?.scenes.find((s) => s.id === sceneId)?.title ?? "";
@@ -285,6 +309,7 @@ export function useStoryboardClips({
     setGenError("");
     setNotice(null);
     setClipResult(null);
+    clearBulkRun("clips", projectId);
     stopRequested.current = false;
     retryQuality.current = quality;
     const planned = sceneIds.length;
@@ -330,7 +355,9 @@ export function useStoryboardClips({
         setClipProgress({ done, total: planned, stopping: stopRequested.current });
       }
       const stopped = stopRequested.current && done < planned;
-      setClipResult({ planned, made, failed, stopped, retry });
+      const outcome: BulkResult = { planned, made, failed, stopped, retry };
+      setClipResult(outcome);
+      saveBulkRun("clips", projectId, outcome, quality);
       // With failed items, the failure banner shows the summary and the Retry button.
       if (failed.length === 0) {
         if (stopped) {
@@ -367,6 +394,7 @@ export function useStoryboardClips({
     const sceneIds = (clipResult?.failed ?? []).map((item) => item.sceneId).filter((id) => inProject.has(id));
     if (sceneIds.length === 0) {
       setClipResult(null);
+      clearBulkRun("clips", projectId);
       return;
     }
     await runClips(sceneIds, retryQuality.current, true);
@@ -374,6 +402,7 @@ export function useStoryboardClips({
 
   function dismissClipResult(): void {
     setClipResult(null);
+    clearBulkRun("clips", projectId);
   }
 
   return {

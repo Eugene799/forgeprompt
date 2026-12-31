@@ -36,7 +36,8 @@ export async function POST(req: Request) {
   const base = defaultSettings(stringField(body, "contentType") || CONTENT_TYPES[0].value);
   const settings = sanitizeSettings({ ...(body as Partial<ProjectSettings>), idea }, base);
 
-  const used = await consumeUsage("blueprint");
+  const projectId = uid("prj");
+  const used = await consumeUsage("blueprint", projectId);
   if (!used.allowed) {
     return NextResponse.json(
       { error: usageLimitMessage("blueprint", used.limit), code: "usage_limit" },
@@ -47,10 +48,10 @@ export async function POST(req: Request) {
   try {
     const blueprint = await generateBlueprint(settings);
     const title = (blueprint.title || "Untitled project").slice(0, 120);
-    const project = await createProject(uid("prj"), user.id, title, settings, blueprint);
+    const project = await createProject(projectId, user.id, title, settings, blueprint);
     return NextResponse.json({ project }, { status: 201 });
   } catch (err) {
-    await refundUsage("blueprint");
+    await refundUsage("blueprint", undefined, projectId);
     if (err instanceof AiWriterError) {
       console.warn(`AI writer (${err.provider}) failed during project creation: ${err.code}`);
       return NextResponse.json({ error: err.message, code: err.code }, { status: err.httpStatus });

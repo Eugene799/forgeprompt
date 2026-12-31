@@ -6,6 +6,7 @@ import Sidebar from "@/components/Sidebar";
 import type { Blueprint, Project, ProjectSettings, ProjectVersionSummary } from "@/lib/types";
 import { buildImagePrompt, buildVideoPrompt } from "@/lib/prompting";
 import { syncStyleLock, withContinuityImagePrompt, withContinuityVideoPrompt } from "@/lib/continuity";
+import { isUsageLimitError, describeProjectUsage } from "@/lib/plans";
 import { contentType, formatOption, optionLabel, IMAGE_MODELS, VIDEO_MODELS } from "@/lib/options";
 import { settingsFrom } from "@/lib/project-input";
 import { formatDuration } from "@/lib/format";
@@ -20,7 +21,7 @@ import ExportPanel from "./ExportPanel";
 import ContinuityPanel from "./ContinuityPanel";
 import { useStoryboardFrames } from "./useStoryboardFrames";
 import { useStoryboardClips } from "./useStoryboardClips";
-import { useUsageSummary } from "@/lib/usage-client";
+import { notifyUsageChanged, useProjectUsage, useUsageSummary } from "@/lib/usage-client";
 
 type TabKey = "script" | "image" | "video" | "storyboard" | "continuity" | "narration" | "history" | "export";
 
@@ -53,7 +54,8 @@ export default function ProjectWorkspace({
   const [versions, setVersions] = useState<ProjectVersionSummary[] | null>(null);
   const [versionsError, setVersionsError] = useState("");
   const [canUndo, setCanUndo] = useState(false);
-  const { usage, refreshUsage } = useUsageSummary();
+  const { usage } = useUsageSummary();
+  const projectUsage = useProjectUsage(project.id);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveInFlight = useRef<Promise<void> | null>(null);
   const saveSeq = useRef(0);
@@ -281,7 +283,7 @@ export default function ProjectWorkspace({
       return false;
     } finally {
       setBusy(null);
-      void refreshUsage();
+      notifyUsageChanged();
     }
   }
 
@@ -422,6 +424,11 @@ export default function ProjectWorkspace({
                 <span className="chip">{project.mood}</span>
                 <span className="chip">{project.language}</span>
               </div>
+              {projectUsage && (
+                <p className="mt-1.5 text-[11px] text-slate-500" title="Units this project used this month">
+                  This project this month: {describeProjectUsage(projectUsage)}
+                </p>
+              )}
             </div>
             <div className="w-full pt-1 text-xs whitespace-nowrap sm:w-auto">
               {saveState === "saving" && <span className="text-slate-400">Saving…</span>}
@@ -491,7 +498,17 @@ export default function ProjectWorkspace({
               role="alert"
               className="sticky top-[4.5rem] z-30 mt-4 flex items-start justify-between gap-3 rounded-lg border border-red-500/50 bg-[#2a1114] px-4 py-3 text-sm text-red-200 shadow-xl shadow-black/40 md:top-3"
             >
-              <span className="leading-relaxed">⚠️ {genError}</span>
+              <span className="leading-relaxed">
+                ⚠️ {genError}
+                {isUsageLimitError(genError) && (
+                  <>
+                    {" "}
+                    <Link href="/account" className="font-semibold underline hover:text-white">
+                      Upgrade in Account
+                    </Link>
+                  </>
+                )}
+              </span>
               <button
                 type="button"
                 onClick={() => setGenError("")}
