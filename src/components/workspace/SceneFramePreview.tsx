@@ -2,6 +2,9 @@
 
 import { useState } from "react";
 import type { SceneFrame } from "@/lib/types";
+import type { UsageCount } from "@/lib/usage-client";
+import UsageHint from "@/components/UsageHint";
+import GenerateButton from "@/components/GenerateButton";
 
 /**
  * The storyboard key frame area for one scene: the saved image (or a clear
@@ -21,6 +24,7 @@ export default function SceneFramePreview({
   generating,
   busy,
   promptChanged,
+  usage,
   onGenerate,
   onGenerateStock,
 }: {
@@ -36,6 +40,7 @@ export default function SceneFramePreview({
   generating: boolean;
   busy: boolean;
   promptChanged: boolean;
+  usage?: UsageCount | null;
   onGenerate: () => void;
   onGenerateStock: () => void;
 }) {
@@ -98,31 +103,34 @@ export default function SceneFramePreview({
         </div>
       )}
       <div className="flex w-full flex-wrap gap-1.5 sm:w-auto sm:justify-end">
-        <button
-          type="button"
+        <GenerateButton
+          label={frame ? "↻ Regenerate frame" : "＋ Generate frame"}
+          busyLabel="Generating frame…"
+          busy={generating}
+          usage={usage}
           onClick={onGenerate}
           disabled={busy || !promptPresent || !configured}
           className="btn btn-ghost btn-sm flex-1 whitespace-nowrap sm:flex-none"
           title={buttonTitle}
-        >
-          {generating ? "Generating frame…" : frame ? "↻ Regenerate frame" : "＋ Generate frame"}
-        </button>
-        <button
-          type="button"
-          onClick={onGenerateStock}
-          disabled={busy || !promptPresent || !stockConfigured}
-          className="btn btn-ghost btn-sm flex-1 whitespace-nowrap sm:flex-none"
-          title={
-            !promptPresent
-              ? "Write an image prompt for this scene first"
-              : !stockConfigured
-                ? "Stock photos are not set up yet"
+        />
+        {stockConfigured && (
+          <GenerateButton
+            label="📷 Stock photo"
+            busyLabel="Working…"
+            busy={generating}
+            usage={usage}
+            onClick={onGenerateStock}
+            disabled={busy || !promptPresent}
+            className="btn btn-ghost btn-sm flex-1 whitespace-nowrap sm:flex-none"
+            title={
+              !promptPresent
+                ? "Write an image prompt for this scene first"
                 : "Find a Pexels stock photo from this scene's image prompt"
-          }
-        >
-          {generating ? "Working…" : "📷 Stock photo"}
-        </button>
+            }
+          />
+        )}
       </div>
+      <UsageHint label="key frames" usage={usage} className="sm:justify-end sm:text-right" />
       {frame && !broken && (
         <a
           href={`${frame.url}?download=1`}

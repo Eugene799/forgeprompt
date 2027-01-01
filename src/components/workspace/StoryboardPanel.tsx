@@ -9,8 +9,16 @@ import type { DialogueLine, Scene } from "@/lib/types";
 import RewriteControl from "./RewriteControl";
 import SceneFramePreview from "./SceneFramePreview";
 import SceneClipPreview from "./SceneClipPreview";
+import BulkGeneratePreview, { type BulkPreviewSkipped, type BulkPreviewTarget } from "./BulkGeneratePreview";
+import Link from "next/link";
+import UsageHint from "@/components/UsageHint";
+import GenerateButton from "@/components/GenerateButton";
+import { isUsageLimitError } from "@/lib/plans";
 import { clipDurationForScene, clipPromptForScene } from "@/lib/clip-prompt";
-import { isRegenerating, type StoryboardPanelProps } from "./types";
+import { DEFAULT_CLIP_QUALITY, type ClipQuality } from "@/lib/clip-quality";
+import { summarizeBulkFailureRun } from "@/lib/bulk-plan";
+import { downloadMediaZip } from "./media-download";
+import { isRegenerating, type BulkProgress, type BulkResult, type StoryboardPanelProps } from "./types";
 
 /** Keeps the typed text while editing, and only applies a valid number on blur or Enter. */
 function DurationInput({ value, onChange, label }: { value: number; onChange: (seconds: number) => void; label: string }) {
@@ -51,6 +59,113 @@ function DurationInput({ value, onChange, label }: { value: number; onChange: (s
   );
 }
 
+/** Progress bar and Stop control for a Generate all run. */
+function BulkProgressBanner({
+  progress,
+  noun,
+  note,
+  onStop,
+}: {
+  progress: BulkProgress;
+  noun: string;
+  note?: string;
+  onStop: () => void;
+}) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="mb-3 rounded-lg border border-accent/30 bg-accent/10 px-4 py-2.5 text-xs text-slate-200"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span>
+          {progress.stopping
+            ? `Stopping after the current ${noun}…`
+            : `Generating ${noun} ${Math.min(progress.done + 1, progress.total)} of ${progress.total}…`}
+        </span>
+        <button
+          type="button"
+          onClick={onStop}
+          disabled={progress.stopping}
+          className="btn btn-ghost btn-sm"
+          title={`Stop after the ${noun} that is already being made`}
+        >
+          {progress.stopping ? "Stopping…" : "■ Stop"}
+        </button>
+      </div>
+      <div className="mt-2 h-1.5 overflow-hidden rounded bg-black/30">
+        <div
+          className="h-full bg-accent transition-all"
+          style={{ width: `${Math.round((progress.done / Math.max(1, progress.total)) * 100)}%` }}
+        />
+      </div>
+      <p className="mt-1 text-[11px] text-slate-400">
+        {progress.done} of {progress.total} {noun}s done.{note ? ` ${note}` : ""}
+      </p>
+    </div>
+  );
+}
+
+/** Summary of a Generate all run with failed items, plus a Retry button for only those items. */
+function BulkFailureBanner({
+  result,
+  kind,
+  busy,
+  onRetry,
+  onDismiss,
+}: {
+  result: BulkResult;
+  kind: "frames" | "clips";
+  busy: boolean;
+  onRetry: () => void;
+  onDismiss: () => void;
+}) {
+  const noun = kind === "frames" ? "key frame" : "video clip";
+  const failedCount = result.failed.length;
+  const summary = summarizeBulkFailureRun({
+    kind,
+    planned: result.planned,
+    made: result.made,
+    failed: failedCount,
+    stopped: result.stopped,
+    retry: result.retry,
+  });
+  return (
+    <div
+      role="alert"
+      className="mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-100"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="leading-relaxed font-semibold">⚠️ {summary}</span>
+        <div className="flex shrink-0 flex-wrap gap-1.5">
+          <button type="button" onClick={onRetry} disabled={busy} className="btn btn-primary btn-sm">
+            ↻ Retry {failedCount} failed {failedCount === 1 ? noun : `${noun}s`}
+          </button>
+          <button type="button" onClick={onDismiss} className="btn btn-ghost btn-sm">
+            Dismiss
+          </button>
+        </div>
+      </div>
+      <ul className="mt-2 list-disc space-y-0.5 pl-5 text-[11px] leading-relaxed text-amber-200/90">
+        {result.failed.map((item) => (
+          <li key={item.sceneId}>
+            Scene {item.sceneNumber || "?"}
+            {item.title ? ` “${item.title}”` : ""}: {item.error}
+          </li>
+        ))}
+      </ul>
+      {result.failed.some((item) => isUsageLimitError(item.error)) && (
+        <p className="mt-2 text-[11px]">
+          <Link href="/account" className="font-semibold text-amber-200 underline hover:text-white">
+            Upgrade in Account
+          </Link>{" "}
+          to make the failed items.
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function StoryboardPanel({
   project,
   updateBlueprint,
@@ -60,18 +175,34 @@ export default function StoryboardPanel({
   framesError,
   frameProvider,
   frameProgress,
+  frameResult,
   refreshFrames,
   generateFrame,
   generateMissingFrames,
+  generateAllFrames,
+  retryFailedFrames,
+  dismissFrameResult,
+  stopFrames,
   clips,
   clipsError,
   clipProvider,
+  clipProgress,
+  clipResult,
   refreshClips,
   generateClip,
+  generateAllClips,
+  retryFailedClips,
+  dismissClipResult,
+  stopClips,
+  usage,
 }: StoryboardPanelProps) {
   const bp = project.blueprint;
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(bp?.scenes[0] ? [bp.scenes[0].id] : []));
+  const [bulkPreview, setBulkPreview] = useState<"frames" | "clips" | null>(null);
+  const [bulkClipQuality, setBulkClipQuality] = useState<ClipQuality>(DEFAULT_CLIP_QUALITY);
+  const [mediaDownload, setMediaDownload] = useState<"frames" | "clips" | null>(null);
+  const [mediaNote, setMediaNote] = useState("");
 
   if (!bp) return <p className="text-sm text-slate-400">No blueprint yet.</p>;
   const lockSource = bp;
@@ -88,13 +219,43 @@ export default function StoryboardPanel({
   const framedCount = bp.scenes.filter((s) => sceneFrames.has(s.id)).length;
   const missingFrames = bp.scenes.filter((s) => !sceneFrames.has(s.id) && s.imagePrompt.trim().length > 0);
   const framesConfigured = frameProvider?.configured !== false;
-  const frameBusyScene = busy?.type === "frame" ? busy.sceneId : null;
+  const frameBusyScene = busy?.type === "frame" || busy?.type === "bulk-frames" ? busy.sceneId : null;
   const sceneClips = new Map((clips ?? []).map((clip) => [clip.sceneId, clip]));
   const clipCount = bp.scenes.filter((s) => sceneClips.has(s.id)).length;
   const clipsConfigured = clipProvider?.configured !== false;
-  const clipBusyScene = busy?.type === "clip" ? busy.sceneId : null;
+  const clipBusyScene = busy?.type === "clip" || busy?.type === "bulk-clips" ? busy.sceneId : null;
   const stockProvider = frameProvider?.stock ?? clipProvider?.stock;
   const stockConfigured = stockProvider?.configured === true;
+
+  // Targets and skips for the Generate all previews. The same lists drive the run.
+  const frameTargetIds: string[] = [];
+  const frameTargets: BulkPreviewTarget[] = [];
+  const frameSkipped: BulkPreviewSkipped[] = [];
+  const clipTargetIds: string[] = [];
+  const clipTargets: BulkPreviewTarget[] = [];
+  const clipSkipped: BulkPreviewSkipped[] = [];
+  const clipDurationsSec: number[] = [];
+  bp.scenes.forEach((s, index) => {
+    if (s.imagePrompt.trim()) {
+      frameTargetIds.push(s.id);
+      frameTargets.push({ sceneNumber: index + 1, title: s.title, replacing: sceneFrames.has(s.id) });
+    } else {
+      frameSkipped.push({ sceneNumber: index + 1, title: s.title, reason: "no image prompt" });
+    }
+    const prompt = clipPromptForScene(s, project, bp).trim();
+    const hasFrame = sceneFrames.has(s.id);
+    if (prompt && hasFrame) {
+      clipTargetIds.push(s.id);
+      clipDurationsSec.push(clipDurationForScene(s.durationSec));
+      clipTargets.push({ sceneNumber: index + 1, title: s.title, replacing: sceneClips.has(s.id) });
+    } else {
+      clipSkipped.push({
+        sceneNumber: index + 1,
+        title: s.title,
+        reason: prompt ? "needs a key frame first" : "no video prompt",
+      });
+    }
+  });
 
   function toggle(sceneId: string) {
     setExpanded((prev) => {
@@ -225,6 +386,39 @@ export default function StoryboardPanel({
     patchScene(scene.id, { dialogue: scene.dialogue.filter((_, i) => i !== index) });
   }
 
+  /** Save all saved key frames or all saved clips as one ZIP file. */
+  async function downloadMedia(kind: "frames" | "clips") {
+    if (mediaDownload !== null) return;
+    setMediaDownload(kind);
+    setMediaNote("");
+    try {
+      const { saved, missing } = await downloadMediaZip(project, kind, frames, clips);
+      const noun =
+        kind === "frames"
+          ? saved === 1
+            ? "key frame"
+            : "key frames"
+          : saved === 1
+            ? "video clip"
+            : "video clips";
+      if (saved === 0) {
+        setMediaNote(missing > 0 ? `Could not load the saved ${kind}. Please try again.` : `No saved ${kind} to download yet.`);
+      } else if (missing > 0) {
+        setMediaNote(
+          `Downloaded ${saved} ${noun} as one ZIP file. ${missing} saved ${
+            missing === 1 ? "file" : "files"
+          } could not be loaded and ${missing === 1 ? "was" : "were"} left out.`,
+        );
+      } else {
+        setMediaNote(`Downloaded ${saved} ${noun} as one ZIP file.`);
+      }
+    } catch {
+      setMediaNote(`Could not build the ${kind} ZIP file. Please try again.`);
+    } finally {
+      setMediaDownload(null);
+    }
+  }
+
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
@@ -236,25 +430,168 @@ export default function StoryboardPanel({
             {bp.scenes.length === 1 ? "clip" : "clips"} ready · Reorder with ↑ ↓ or by dragging ⠿. Changes save automatically.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setBulkPreview("frames")}
+            disabled={busy !== null || frames === null || !framesConfigured}
+            className="btn btn-ghost btn-sm"
+            title={
+              !framesConfigured
+                ? "Frame generation is not set up yet"
+                : frames === null
+                  ? "Loading the saved frames…"
+                  : "Preview plan limits and generate a key frame for every scene with an image prompt"
+            }
+          >
+            🖼 Generate all frames
+          </button>
+          <button
+            type="button"
+            onClick={() => setBulkPreview("clips")}
+            disabled={busy !== null || clips === null || !clipsConfigured}
+            className="btn btn-ghost btn-sm"
+            title={
+              !clipsConfigured
+                ? "Video clip generation is not set up yet"
+                : clips === null
+                  ? "Loading the saved clips…"
+                  : "Preview plan limits and generate a video clip for every ready scene"
+            }
+          >
+            🎬 Generate all clips
+          </button>
+          <button
+            type="button"
+            onClick={() => void downloadMedia("frames")}
+            disabled={busy !== null || frames === null || framedCount === 0 || mediaDownload !== null}
+            className="btn btn-ghost btn-sm"
+            title={
+              frames === null
+                ? "Loading the saved frames…"
+                : framedCount === 0
+                  ? "No saved key frames to download yet"
+                  : "Download all saved key frames as one ZIP file"
+            }
+          >
+            {mediaDownload === "frames" ? "Packing key frames…" : "⬇ Download all frames"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void downloadMedia("clips")}
+            disabled={busy !== null || clips === null || clipCount === 0 || mediaDownload !== null}
+            className="btn btn-ghost btn-sm"
+            title={
+              clips === null
+                ? "Loading the saved clips…"
+                : clipCount === 0
+                  ? "No saved video clips to download yet"
+                  : "Download all saved video clips as one ZIP file"
+            }
+          >
+            {mediaDownload === "clips" ? "Packing video clips…" : "⬇ Download all clips"}
+          </button>
           {missingFrames.length > 0 && frames !== null && (
-            <button
-              type="button"
-              onClick={() => void generateMissingFrames()}
-              disabled={busy !== null || !framesConfigured}
-              className="btn btn-ghost btn-sm"
-              title={framesConfigured ? "Generate a key frame for each scene that has none" : "Frame generation is not set up yet"}
-            >
-              {frameProgress
-                ? `Generating ${Math.min(frameProgress.done + 1, frameProgress.total)} of ${frameProgress.total}…`
-                : `🖼 Generate ${missingFrames.length} missing ${missingFrames.length === 1 ? "frame" : "frames"}`}
-            </button>
+            <div className="flex flex-col items-start gap-1 sm:items-end">
+              <GenerateButton
+                label={`🖼 Generate ${missingFrames.length} missing ${missingFrames.length === 1 ? "frame" : "frames"}`}
+                usage={usage?.usage.frame}
+                onClick={() => void generateMissingFrames()}
+                disabled={busy !== null || !framesConfigured}
+                title={framesConfigured ? "Generate a key frame for each scene that has none" : "Frame generation is not set up yet"}
+              />
+              <UsageHint label="key frames" usage={usage?.usage.frame} />
+            </div>
           )}
           <button type="button" onClick={addScene} disabled={busy !== null} className="btn btn-primary btn-sm">
             ＋ Add scene
           </button>
         </div>
       </div>
+
+      {mediaNote && (
+        <div
+          role="status"
+          className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/30 bg-accent/10 px-4 py-2.5 text-xs text-slate-200"
+        >
+          <span>{mediaNote}</span>
+          <button type="button" onClick={() => setMediaNote("")} className="btn btn-ghost btn-sm">
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {bulkPreview === "frames" && (
+        <BulkGeneratePreview
+          kind="frames"
+          planName={usage?.planName ?? ""}
+          totalScenes={bp.scenes.length}
+          targets={frameTargets}
+          skipped={frameSkipped}
+          remaining={usage ? Math.max(0, usage.usage.frame.limit - usage.usage.frame.used) : null}
+          limit={usage ? usage.usage.frame.limit : null}
+          quality={bulkClipQuality}
+          onQualityChange={setBulkClipQuality}
+          busy={busy !== null}
+          onCancel={() => setBulkPreview(null)}
+          onStart={(count) => {
+            setBulkPreview(null);
+            void generateAllFrames(frameTargetIds.slice(0, count));
+          }}
+        />
+      )}
+
+      {bulkPreview === "clips" && (
+        <BulkGeneratePreview
+          kind="clips"
+          planName={usage?.planName ?? ""}
+          totalScenes={bp.scenes.length}
+          targets={clipTargets}
+          skipped={clipSkipped}
+          remaining={usage ? Math.max(0, usage.usage.clip.limit - usage.usage.clip.used) : null}
+          limit={usage ? usage.usage.clip.limit : null}
+          clipDurationsSec={clipDurationsSec}
+          quality={bulkClipQuality}
+          onQualityChange={setBulkClipQuality}
+          busy={busy !== null}
+          onCancel={() => setBulkPreview(null)}
+          onStart={(count) => {
+            setBulkPreview(null);
+            void generateAllClips(clipTargetIds.slice(0, count), bulkClipQuality);
+          }}
+        />
+      )}
+
+      {frameProgress && <BulkProgressBanner progress={frameProgress} noun="key frame" onStop={stopFrames} />}
+
+      {!frameProgress && frameResult && frameResult.failed.length > 0 && (
+        <BulkFailureBanner
+          result={frameResult}
+          kind="frames"
+          busy={busy !== null}
+          onRetry={() => void retryFailedFrames()}
+          onDismiss={dismissFrameResult}
+        />
+      )}
+
+      {clipProgress && (
+        <BulkProgressBanner
+          progress={clipProgress}
+          noun="video clip"
+          note="The current clip keeps running if you press Stop."
+          onStop={stopClips}
+        />
+      )}
+
+      {!clipProgress && clipResult && clipResult.failed.length > 0 && (
+        <BulkFailureBanner
+          result={clipResult}
+          kind="clips"
+          busy={busy !== null}
+          onRetry={() => void retryFailedClips()}
+          onDismiss={dismissClipResult}
+        />
+      )}
 
       {framesError && (
         <div
@@ -431,6 +768,7 @@ export default function StoryboardPanel({
                     generating={frameBusyScene === s.id}
                     busy={busy !== null}
                     promptChanged={frame ? frame.prompt.trim() !== s.imagePrompt.trim() : false}
+                    usage={usage?.usage.frame}
                     onGenerate={() => void generateFrame(s.id)}
                     onGenerateStock={() => void generateFrame(s.id, "stock")}
                   />
@@ -451,7 +789,8 @@ export default function StoryboardPanel({
                     continuityLocked={Boolean(bp.continuity)}
                     frameChanged={Boolean(clip && frame && clip.frameId !== frame.id)}
                     promptChanged={clip ? clip.prompt.trim() !== clipPrompt.trim() : false}
-                    onGenerate={() => void generateClip(s.id)}
+                    usage={usage?.usage.clip}
+                    onGenerate={(quality) => void generateClip(s.id, "ai", quality)}
                     onGenerateStock={() => void generateClip(s.id, "stock")}
                   />
                 </div>

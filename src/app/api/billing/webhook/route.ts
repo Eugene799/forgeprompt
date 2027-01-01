@@ -1,38 +1,82 @@
+import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import {
+  checkoutSessionUpdateFrom,
+  invoicePaymentFailedUpdateFrom,
   stripeWebhookSecret,
   subscriptionUpdateFrom,
   verifyStripeSignature,
+  type StripePlanUpdate,
   type StripeSubscriptionLike,
 } from "@/lib/stripe";
-import { isPaidPlan, type PlanId } from "@/lib/plans";
 
 /**
  * Stripe webhook: keeps public.user_plans in step with subscriptions.
  * Stripe must be the only caller; the signature check rejects every other request.
+ *
+ * Every handled event is saved in public.stripe_events inside the same database
+ * function that updates the plan. That makes retries safe (duplicates do
+ * nothing) and makes out-of-order deliveries harmless (older events do not
+ * overwrite newer state). All database work runs in service-role RPC calls.
  */
 
 interface StripeEvent {
+  id?: string;
   type?: string;
+  created?: number;
   data?: { object?: Record<string, unknown> };
 }
 
-function idOf(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value && typeof value === "object" && typeof (value as { id?: unknown }).id === "string") {
-    return (value as { id: string }).id;
-  }
-  return "";
+interface ApplyResult {
+  applied: boolean;
+  duplicate: boolean;
+  reason: string;
 }
 
-function serviceClient() {
+const HANDLED_TYPES = new Set([
+  "checkout.session.completed",
+  "customer.subscription.created",
+  "customer.subscription.updated",
+  "customer.subscription.deleted",
+  "invoice.payment_failed",
+]);
+
+function serviceClient(): SupabaseClient | null {
   const url = (process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim().replace(/\/+$/, "");
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
   if (!url || !key) return null;
   return createClient(url, key, {
     auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false },
   });
+}
+
+async function findUserId(
+  supabase: SupabaseClient,
+  subscriptionId: string,
+  customerId: string,
+): Promise<string> {
+  if (subscriptionId) {
+    const { data, error } = await supabase
+      .from("user_plans")
+      .select("user_id")
+      .eq("stripe_subscription_id", subscriptionId)
+      .order("updated_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (data && typeof data.user_id === "string") return data.user_id;
+  }
+  if (customerId) {
+    const { data, error } = await supabase
+      .from("user_plans")
+      .select("user_id")
+      .eq("stripe_customer_id", customerId)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (data && typeof data.user_id === "string") return data.user_id;
+  }
+  return "";
 }
 
 export async function POST(req: Request) {
@@ -47,10 +91,16 @@ export async function POST(req: Request) {
 
   let event: StripeEvent;
   try {
-    event = JSON.parse(payload) as StripeEvent;
+    const parsed = JSON.parse(payload) as unknown;
+    if (!parsed || typeof parsed !== "object") throw new Error("not an object");
+    event = parsed as StripeEvent;
   } catch {
     return NextResponse.json({ error: "Invalid payload." }, { status: 400 });
   }
+
+  const eventType = typeof event.type === "string" ? event.type : "";
+  // Only handled event types change plans. Other Stripe events are acknowledged and ignored.
+  if (!HANDLED_TYPES.has(eventType)) return NextResponse.json({ received: true });
 
   const supabase = serviceClient();
   if (!supabase) {
@@ -58,88 +108,55 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Billing webhook is not set up yet." }, { status: 503 });
   }
 
+  // Stripe always sends an event id. Fall back to a payload hash so a retry still dedupes.
+  const eventId =
+    typeof event.id === "string" && event.id
+      ? event.id
+      : `sha256:${createHash("sha256").update(payload).digest("hex")}`;
+  const created = Number.isFinite(Number(event.created)) ? Math.trunc(Number(event.created)) : 0;
+  const object = event.data?.object ?? {};
+
+  let update: StripePlanUpdate | null = null;
+  if (eventType === "checkout.session.completed") {
+    update = checkoutSessionUpdateFrom(object);
+  } else if (
+    eventType === "customer.subscription.created" ||
+    eventType === "customer.subscription.updated" ||
+    eventType === "customer.subscription.deleted"
+  ) {
+    update = subscriptionUpdateFrom(object as StripeSubscriptionLike, eventType === "customer.subscription.deleted");
+  } else if (eventType === "invoice.payment_failed") {
+    update = invoicePaymentFailedUpdateFrom(object);
+  }
+
   try {
-    if (event.type === "checkout.session.completed") {
-      const session = event.data?.object ?? {};
-      const metadata = (session.metadata ?? {}) as Record<string, unknown>;
-      const userId = typeof metadata.user_id === "string" ? metadata.user_id : "";
-      const plan = metadata.plan;
-      const customerId = idOf(session.customer);
-      const subscriptionId = idOf(session.subscription);
-      if (session.mode === "subscription" && userId && isPaidPlan(plan) && customerId) {
-        // Two finished checkouts must not replace a different active subscription.
-        const { data: existing, error: existingError } = await supabase
-          .from("user_plans")
-          .select("plan, stripe_subscription_id")
-          .eq("user_id", userId)
-          .maybeSingle();
-        if (existingError) throw new Error(existingError.message);
-        const existingSub = typeof existing?.stripe_subscription_id === "string" ? existing.stripe_subscription_id : "";
-        if (isPaidPlan(existing?.plan) && existingSub && subscriptionId && existingSub !== subscriptionId) {
-          console.warn("Billing webhook skipped a second subscription for a paid user.");
-        } else {
-          const paymentStatus = typeof session.payment_status === "string" ? session.payment_status : "";
-          const active = paymentStatus === "paid" || paymentStatus === "no_payment_required";
-          const { error } = await supabase.from("user_plans").upsert(
-            {
-              user_id: userId,
-              plan: active ? (plan as PlanId) : "free",
-              stripe_customer_id: customerId,
-              stripe_subscription_id: subscriptionId || null,
-              subscription_status: active ? "active" : "incomplete",
-            },
-            { onConflict: "user_id" },
-          );
-          if (error) throw new Error(error.message);
-        }
-      }
-    } else if (
-      event.type === "customer.subscription.created" ||
-      event.type === "customer.subscription.updated" ||
-      event.type === "customer.subscription.deleted"
-    ) {
-      const deleted = event.type === "customer.subscription.deleted";
-      const update = subscriptionUpdateFrom((event.data?.object ?? {}) as StripeSubscriptionLike, deleted);
-      if (update) {
-        let userId = update.userId;
-        if (!userId && update.customerId) {
-          const { data, error } = await supabase
-            .from("user_plans")
-            .select("user_id")
-            .eq("stripe_customer_id", update.customerId)
-            .maybeSingle();
-          if (error) throw new Error(error.message);
-          if (data && typeof data.user_id === "string") userId = data.user_id;
-        }
-        if (userId) {
-          // A late event from an older subscription must not cancel a newer paid subscription.
-          const { data: existing, error: existingError } = await supabase
-            .from("user_plans")
-            .select("stripe_subscription_id")
-            .eq("user_id", userId)
-            .maybeSingle();
-          if (existingError) throw new Error(existingError.message);
-          const existingSub = typeof existing?.stripe_subscription_id === "string" ? existing.stripe_subscription_id : "";
-          const staleFreeEvent =
-            update.plan === "free" && existingSub && update.subscriptionId && existingSub !== update.subscriptionId;
-          if (staleFreeEvent) {
-            console.warn("Billing webhook ignored an old subscription event.");
-          } else {
-            const row: Record<string, unknown> = {
-              user_id: userId,
-              plan: update.plan,
-              subscription_status: update.status,
-              stripe_subscription_id: update.subscriptionId || null,
-              current_period_end: update.currentPeriodEnd,
-            };
-            if (update.customerId) row.stripe_customer_id = update.customerId;
-            const { error } = await supabase.from("user_plans").upsert(row, { onConflict: "user_id" });
-            if (error) throw new Error(error.message);
-          }
-        }
-      }
+    let userId = update?.userId ?? "";
+    if (!userId && update && (update.subscriptionId || update.customerId)) {
+      userId = await findUserId(supabase, update.subscriptionId, update.customerId);
     }
-    return NextResponse.json({ received: true });
+
+    const { data, error } = await supabase.rpc("apply_stripe_event", {
+      p_event_id: eventId,
+      p_event_type: eventType,
+      p_event_created: created,
+      p_user_id: userId || null,
+      p_plan: update?.plan ?? null,
+      p_status: update?.status ?? null,
+      p_subscription_id: update?.subscriptionId ?? "",
+      p_customer_id: update?.customerId ?? "",
+      p_period_end: update?.currentPeriodEnd ?? null,
+    });
+    if (error) throw new Error(error.message);
+    const row = (Array.isArray(data) ? data[0] : data) as Partial<ApplyResult> | null;
+    const result: ApplyResult = {
+      applied: row?.applied === true,
+      duplicate: row?.duplicate === true,
+      reason: typeof row?.reason === "string" ? row.reason : "",
+    };
+    if (result.reason === "stale" || result.reason === "other_subscription") {
+      console.warn(`Billing webhook ignored an out-of-order event (${result.reason}).`);
+    }
+    return NextResponse.json(result.duplicate ? { received: true, duplicate: true } : { received: true });
   } catch (err) {
     console.error("Billing webhook handling failed", err);
     return NextResponse.json({ error: "Webhook handling failed." }, { status: 500 });

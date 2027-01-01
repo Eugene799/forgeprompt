@@ -186,6 +186,72 @@ export interface SubscriptionUpdate {
   currentPeriodEnd: string | null;
 }
 
+/** Plan update for one Stripe webhook event. A null plan keeps the current plan. */
+export interface StripePlanUpdate {
+  plan: PlanId | null;
+  status: string;
+  subscriptionId: string;
+  customerId: string;
+  userId: string;
+  currentPeriodEnd: string | null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+function userIdFromMeta(...sources: unknown[]): string {
+  for (const source of sources) {
+    const id = asRecord(asRecord(source).metadata).user_id;
+    if (typeof id === "string" && id) return id;
+  }
+  return "";
+}
+
+/** Maps a finished checkout session to the plan state it should save. */
+export function checkoutSessionUpdateFrom(session: Record<string, unknown>): StripePlanUpdate | null {
+  const metadata = asRecord(session.metadata);
+  const userId = typeof metadata.user_id === "string" ? metadata.user_id : "";
+  const plan = metadata.plan;
+  const customerId = idOf(session.customer as string | { id?: string } | null | undefined);
+  const subscriptionId = idOf(session.subscription as string | { id?: string } | null | undefined);
+  if (session.mode !== "subscription" || !userId || !isPaidPlan(plan) || !customerId) return null;
+  const paymentStatus = typeof session.payment_status === "string" ? session.payment_status : "";
+  const active = paymentStatus === "paid" || paymentStatus === "no_payment_required";
+  return {
+    plan: active ? plan : "free",
+    status: active ? "active" : "incomplete",
+    subscriptionId,
+    customerId,
+    userId,
+    currentPeriodEnd: null,
+  };
+}
+
+/**
+ * Maps a failed subscription invoice to a past-due status. The current paid
+ * plan stays during the grace period until Stripe reports the subscription unpaid.
+ */
+export function invoicePaymentFailedUpdateFrom(invoice: Record<string, unknown>): StripePlanUpdate {
+  const parent = asRecord(invoice.parent);
+  const parentDetails = asRecord(parent.subscription_details);
+  const details = asRecord(invoice.subscription_details);
+  const subscription = invoice.subscription ?? parentDetails.subscription;
+  const lines = asRecord(invoice.lines);
+  const firstLine = Array.isArray(lines.data) ? asRecord(lines.data[0]) : {};
+  const subscriptionId = idOf(subscription as string | { id?: string } | null | undefined);
+  const customerId = idOf(invoice.customer as string | { id?: string } | null | undefined);
+  const userId = userIdFromMeta(invoice, details, parentDetails, firstLine);
+  return {
+    plan: null,
+    status: "past_due",
+    subscriptionId,
+    customerId,
+    userId,
+    currentPeriodEnd: null,
+  };
+}
+
 function idOf(value: string | { id?: string } | null | undefined): string {
   if (!value) return "";
   return typeof value === "string" ? value : value.id || "";

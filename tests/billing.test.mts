@@ -6,11 +6,19 @@ import {
   PAID_PLANS,
   formatPrice,
   isPaidPlan,
+  monthlyUsageCounts,
+  usageLeftSuffix,
   usageLimitMessage,
+  usageHint,
+  isUsageLimitError,
+  monthlyResetDate,
+  describeProjectUsage,
 } from "../src/lib/plans.ts";
 import {
   billingErrorStatus,
+  checkoutSessionUpdateFrom,
   encodeStripeParams,
+  invoicePaymentFailedUpdateFrom,
   isOpenSubscriptionStatus,
   planFromPriceId,
   priceIdFor,
@@ -22,6 +30,23 @@ function sign(payload: string, timestamp: number, secret: string): string {
   const sig = createHmac("sha256", secret).update(`${timestamp}.${payload}`).digest("hex");
   return `t=${timestamp},v1=${sig}`;
 }
+
+test("monthlyUsageCounts reports used and left units for the current plan", () => {
+  assert.deepEqual(monthlyUsageCounts(3, 5), { used: 3, left: 2, limit: 5 });
+  assert.deepEqual(monthlyUsageCounts(5, 5), { used: 5, left: 0, limit: 5 });
+  assert.deepEqual(monthlyUsageCounts(7, 5), { used: 7, left: 0, limit: 5 });
+  assert.deepEqual(monthlyUsageCounts(0, 0), { used: 0, left: 0, limit: 0 });
+  assert.deepEqual(monthlyUsageCounts(-2, 5), { used: 0, left: 5, limit: 5 });
+  assert.deepEqual(monthlyUsageCounts(Number.NaN, 5), { used: 0, left: 5, limit: 5 });
+});
+
+test("usageLeftSuffix shows the monthly units left for a Generate button", () => {
+  assert.equal(usageLeftSuffix({ used: 1, limit: 5 }), " · 4 left");
+  assert.equal(usageLeftSuffix({ used: 5, limit: 5 }), " · 0 left");
+  assert.equal(usageLeftSuffix({ used: 7, limit: 5 }), " · 0 left");
+  assert.equal(usageLeftSuffix(null), "");
+  assert.equal(usageLeftSuffix(undefined), "");
+});
 
 test("plan limits and prices are consistent", () => {
   assert.deepEqual(PLANS.free.limits, { blueprint: 5, frame: 5, clip: 2 });
@@ -39,6 +64,34 @@ test("plan limits and prices are consistent", () => {
   assert.match(message, /Upgrade/);
   assert.match(usageLimitMessage("frame", 1), /1 key frame generation /);
   assert.match(usageLimitMessage("clip", 2), /2 video clip generations/);
+});
+
+test("usageHint warns at zero units and at the last unit", () => {
+  assert.equal(usageHint("key frames", null), null);
+  assert.equal(usageHint("key frames", { used: 1, limit: 5 }), null);
+  assert.deepEqual(usageHint("key frames", { used: 4, limit: 5 }), {
+    level: "last",
+    text: "Only 1 of your key frames is left this month",
+  });
+  assert.deepEqual(usageHint("video clips", { used: 2, limit: 2 }), {
+    level: "none",
+    text: "No video clips left this month",
+  });
+});
+
+test("isUsageLimitError finds a blocked action message", () => {
+  assert.equal(isUsageLimitError(usageLimitMessage("frame", 5)), true);
+  assert.equal(isUsageLimitError("Could not generate the frame. Please try again."), false);
+});
+
+test("monthlyResetDate shows the first day of next month in UTC", () => {
+  assert.equal(monthlyResetDate(new Date("2026-12-31T23:30:00Z")), "2027-01-01");
+  assert.equal(monthlyResetDate(new Date("2026-01-15T00:00:00Z")), "2026-02-01");
+});
+
+test("describeProjectUsage lists the units a project spent", () => {
+  assert.equal(describeProjectUsage({ blueprint: 1, frame: 3, clip: 0 }), "1 blueprint · 3 key frames · 0 video clips");
+  assert.equal(describeProjectUsage({ blueprint: 2, frame: 1, clip: 1 }), "2 blueprints · 1 key frame · 1 video clip");
 });
 
 test("paid plans map to monthly Stripe price ids", () => {
@@ -97,6 +150,85 @@ test("verifyStripeSignature accepts a fresh signature and rejects bad or old one
   // A header with several v1 signatures passes when one matches.
   const extra = `t=${now},v1=${"0".repeat(64)},v1=${createHmac("sha256", secret).update(`${now}.${payload}`).digest("hex")}`;
   assert.equal(verifyStripeSignature(payload, extra, secret, 300, now), true);
+});
+
+test("checkout sessions map paid and failed payments to the right plan state", () => {
+  const paid = checkoutSessionUpdateFrom({
+    mode: "subscription",
+    payment_status: "paid",
+    customer: "cus_1",
+    subscription: "sub_1",
+    metadata: { user_id: "user-1", plan: "pro" },
+  });
+  assert.deepEqual(paid, {
+    plan: "pro",
+    status: "active",
+    subscriptionId: "sub_1",
+    customerId: "cus_1",
+    userId: "user-1",
+    currentPeriodEnd: null,
+  });
+  const noPayment = checkoutSessionUpdateFrom({
+    mode: "subscription",
+    payment_status: "no_payment_required",
+    customer: { id: "cus_2" },
+    subscription: { id: "sub_2" },
+    metadata: { user_id: "user-2", plan: "studio" },
+  });
+  assert.equal(noPayment?.plan, "studio");
+  assert.equal(noPayment?.status, "active");
+  const unpaid = checkoutSessionUpdateFrom({
+    mode: "subscription",
+    payment_status: "unpaid",
+    customer: "cus_3",
+    subscription: "sub_3",
+    metadata: { user_id: "user-3", plan: "pro" },
+  });
+  assert.equal(unpaid?.plan, "free");
+  assert.equal(unpaid?.status, "incomplete");
+  assert.equal(unpaid?.subscriptionId, "sub_3");
+  assert.equal(
+    checkoutSessionUpdateFrom({ mode: "payment", payment_status: "paid", metadata: { user_id: "u", plan: "pro" } }),
+    null,
+  );
+  assert.equal(
+    checkoutSessionUpdateFrom({ mode: "subscription", payment_status: "paid", customer: "cus", metadata: { user_id: "u", plan: "gold" } }),
+    null,
+  );
+});
+
+test("failed invoice events map to past due and find the subscription and user", () => {
+  const legacy = invoicePaymentFailedUpdateFrom({
+    customer: "cus_1",
+    subscription: "sub_1",
+    metadata: { user_id: "user-1" },
+  });
+  assert.equal(legacy.plan, null, "the paid plan stays during the grace period");
+  assert.equal(legacy.status, "past_due");
+  assert.equal(legacy.subscriptionId, "sub_1");
+  assert.equal(legacy.customerId, "cus_1");
+  assert.equal(legacy.userId, "user-1");
+
+  const nested = invoicePaymentFailedUpdateFrom({
+    customer: { id: "cus_2" },
+    parent: {
+      subscription_details: {
+        subscription: "sub_2",
+        metadata: { user_id: "user-2" },
+      },
+    },
+  });
+  assert.equal(nested.subscriptionId, "sub_2");
+  assert.equal(nested.customerId, "cus_2");
+  assert.equal(nested.userId, "user-2");
+
+  const lineMeta = invoicePaymentFailedUpdateFrom({
+    customer: "cus_3",
+    subscription: { id: "sub_3" },
+    lines: { data: [{ metadata: { user_id: "user-3" } }] },
+  });
+  assert.equal(lineMeta.subscriptionId, "sub_3");
+  assert.equal(lineMeta.userId, "user-3");
 });
 
 test("subscriptionUpdateFrom maps Stripe status and plan metadata", () => {

@@ -1,3 +1,4 @@
+import type { SupabaseClient } from "@supabase/supabase-js";
 import { createSupabaseServerClient } from "./supabase/server";
 import type { SceneClip } from "./types";
 
@@ -61,8 +62,8 @@ function rowToClip(row: ClipRow): SceneClip {
   };
 }
 
-export async function listClips(userId: string, projectId: string): Promise<SceneClip[]> {
-  const supabase = await createSupabaseServerClient();
+export async function listClips(userId: string, projectId: string, client?: SupabaseClient): Promise<SceneClip[]> {
+  const supabase = client ?? (await createSupabaseServerClient());
   const { data, error } = await supabase
     .from("project_clips")
     .select(CLIP_COLUMNS)
@@ -110,8 +111,13 @@ export interface SaveClipInput {
  * the old stored video. A new clip id gives the video a fresh URL, so the
  * browser never shows a stale clip.
  */
-export async function saveClip(userId: string, projectId: string, input: SaveClipInput): Promise<SceneClip> {
-  const supabase = await createSupabaseServerClient();
+export async function saveClip(
+  userId: string,
+  projectId: string,
+  input: SaveClipInput,
+  client?: SupabaseClient,
+): Promise<SceneClip> {
+  const supabase = client ?? (await createSupabaseServerClient());
   const path = `${userId}/${projectId}/${input.id}.${extensionFor(input.mimeType)}`;
 
   const { error: uploadError } = await supabase.storage
@@ -147,7 +153,7 @@ export async function saveClip(userId: string, projectId: string, input: SaveCli
     fail("Save clip", error);
   }
 
-  await removeUnreferencedClipObjects(userId, projectId);
+  await removeUnreferencedClipObjects(userId, projectId, supabase);
   return rowToClip(data as ClipRow);
 }
 
@@ -167,9 +173,9 @@ export async function downloadClipVideo(path: string): Promise<{ bytes: Uint8Arr
 }
 
 /** Removes stored clip videos (best effort). */
-export async function removeClipObjects(paths: string[]): Promise<void> {
+export async function removeClipObjects(paths: string[], client?: SupabaseClient): Promise<void> {
   if (paths.length === 0) return;
-  const supabase = await createSupabaseServerClient();
+  const supabase = client ?? (await createSupabaseServerClient());
   const { error } = await supabase.storage.from(CLIP_BUCKET).remove(paths);
   if (error) console.warn("Remove clip videos failed", error.message);
 }
@@ -179,8 +185,12 @@ export async function removeClipObjects(paths: string[]): Promise<void> {
  * Also used after a project is deleted: its clip rows are gone, so every stored
  * video in the project folder is removed.
  */
-export async function removeUnreferencedClipObjects(userId: string, projectId: string): Promise<void> {
-  const supabase = await createSupabaseServerClient();
+export async function removeUnreferencedClipObjects(
+  userId: string,
+  projectId: string,
+  client?: SupabaseClient,
+): Promise<void> {
+  const supabase = client ?? (await createSupabaseServerClient());
   const { data, error } = await supabase
     .from("project_clips")
     .select("storage_path")
@@ -202,7 +212,7 @@ export async function removeUnreferencedClipObjects(userId: string, projectId: s
   const unreferenced = ((objects ?? []) as { name: string }[])
     .map((object) => `${prefix}/${object.name}`)
     .filter((path) => !referenced.has(path));
-  if (unreferenced.length > 0) await removeClipObjects(unreferenced);
+  if (unreferenced.length > 0) await removeClipObjects(unreferenced, supabase);
 }
 
 /** Deletes clips (and their stored videos) for scenes that are no longer in the blueprint. */

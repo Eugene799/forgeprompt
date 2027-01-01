@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
+import type { UsageCount } from "@/lib/usage-client";
+import { usageLeftSuffix } from "@/lib/plans";
 
 /**
  * Optional guidance field plus a rewrite button. With empty guidance the button
@@ -13,6 +15,7 @@ export default function RewriteControl({
   busy = false,
   busyLabel = "Rewriting…",
   buttonLabel = "↻ Rewrite",
+  usage,
   placeholder = "Guidance (optional): darker mood, closer shot, add rain…",
   suggestions,
   requireGuidance = false,
@@ -23,6 +26,8 @@ export default function RewriteControl({
   busy?: boolean;
   busyLabel?: string;
   buttonLabel?: string;
+  /** Monthly usage for the unit this rewrite spends. The count is added to the button. */
+  usage?: UsageCount | null;
   placeholder?: string;
   suggestions?: string[];
   requireGuidance?: boolean;
@@ -62,7 +67,7 @@ export default function RewriteControl({
           disabled={locked || (requireGuidance && !trimmed)}
           title={requireGuidance && !trimmed ? "Type guidance first" : undefined}
         >
-          {busy || submitting ? busyLabel : buttonLabel}
+          {busy || submitting ? busyLabel : `${buttonLabel}${usageLeftSuffix(usage)}`}
         </button>
       </form>
       {suggestions && suggestions.length > 0 && (

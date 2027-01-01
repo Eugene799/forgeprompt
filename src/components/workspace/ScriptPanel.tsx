@@ -5,9 +5,11 @@ import { sceneRange } from "@/lib/format";
 import { contentType } from "@/lib/options";
 import type { Character } from "@/lib/types";
 import RewriteControl from "./RewriteControl";
+import UsageHint from "@/components/UsageHint";
+import GenerateButton from "@/components/GenerateButton";
 import type { PanelProps } from "./types";
 
-export default function ScriptPanel({ project, updateBlueprint, callGenerate, busy }: PanelProps) {
+export default function ScriptPanel({ project, updateBlueprint, callGenerate, busy, usage }: PanelProps) {
   const bp = project.blueprint;
   if (!bp) return <p className="text-sm text-slate-400">No blueprint yet.</p>;
 
@@ -76,19 +78,27 @@ export default function ScriptPanel({ project, updateBlueprint, callGenerate, bu
               Every rewrite saves the current blueprint to History first.
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={remake} disabled={busy !== null} className="btn btn-ghost btn-sm">
-              {busy?.type === "full" ? "Working…" : shortForm ? "↔ Make a 5-minute long-form version" : "↔ Make a 60-second short version"}
-            </button>
-            <button
-              type="button"
-              onClick={regenerateBlueprint}
-              disabled={busy !== null}
-              className="btn btn-ghost btn-sm"
-              title="Generate a fresh blueprint from the same idea and settings"
-            >
-              {busy?.type === "full" ? "Working…" : "↻ Regenerate blueprint"}
-            </button>
+          <div className="flex flex-col items-start gap-1.5 sm:items-end">
+            <div className="flex flex-wrap gap-2">
+              <GenerateButton
+                label={shortForm ? "↔ Make a 5-minute long-form version" : "↔ Make a 60-second short version"}
+                busyLabel="Working…"
+                busy={busy?.type === "full"}
+                usage={usage?.usage.blueprint}
+                onClick={remake}
+                disabled={busy !== null}
+              />
+              <GenerateButton
+                label="↻ Regenerate blueprint"
+                busyLabel="Working…"
+                busy={busy?.type === "full"}
+                usage={usage?.usage.blueprint}
+                onClick={regenerateBlueprint}
+                disabled={busy !== null}
+                title="Generate a fresh blueprint from the same idea and settings"
+              />
+            </div>
+            <UsageHint label="blueprint generations" usage={usage?.usage.blueprint} />
           </div>
         </div>
 
@@ -111,12 +121,14 @@ export default function ScriptPanel({ project, updateBlueprint, callGenerate, bu
             placeholder="e.g. Make the tone darker, add a twist, shorten the logline…"
             suggestions={["Darker tone", "Stronger opening hook", "Shorten the logline", "Add a twist"]}
             buttonLabel="↻ Rewrite blueprint"
+            usage={usage?.usage.blueprint}
             busyLabel="Rewriting…"
             busy={busy?.type === "full"}
             disabled={busy !== null}
             requireGuidance
             onRewrite={(guidance) => callGenerate({ action: "full", guidance })}
           />
+          <UsageHint label="blueprint generations" usage={usage?.usage.blueprint} className="mt-2" />
         </div>
 
         {bp.plot.length > 0 && (

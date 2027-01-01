@@ -145,7 +145,29 @@ export function buildJson(project: Project): string {
 export interface ExportPackFile {
   /** Path inside the ZIP archive. */
   name: string;
-  data: string;
+  data: string | Uint8Array;
+}
+
+/** One saved key frame or clip loaded for the export pack. */
+export interface ExportMediaFile {
+  bytes: Uint8Array;
+  mimeType: string;
+}
+
+/** Saved storyboard media for the export pack, keyed by scene id. */
+export interface ExportPackMedia {
+  frames?: Record<string, ExportMediaFile>;
+  clips?: Record<string, ExportMediaFile>;
+}
+
+/** File extension for a saved key frame or clip, from its MIME type. */
+export function mediaExtension(kind: "frame" | "clip", mimeType: string): string {
+  if (kind === "frame") {
+    if (mimeType === "image/png") return "png";
+    if (mimeType === "image/webp") return "webp";
+    return "jpg";
+  }
+  return mimeType === "video/webm" ? "webm" : "mp4";
 }
 
 function pad2(value: number): string {
@@ -177,6 +199,12 @@ function fileSlug(title: string): string {
 /** Numbered base name for scene files, for example "01-hook". */
 export function sceneFileBase(index: number, title: string): string {
   return `${String(index + 1).padStart(2, "0")}-${fileSlug(title)}`;
+}
+
+/** Archive path for one saved key frame or clip, for example "frames/01-hook.jpg". */
+function mediaFilePath(kind: "frame" | "clip", index: number, title: string, mimeType: string): string {
+  const folder = kind === "frame" ? "frames" : "clips";
+  return `${folder}/${sceneFileBase(index, title)}.${mediaExtension(kind, mimeType)}`;
 }
 
 function promptFileText(scene: Scene, sceneNumber: number, startSec: number): string {
@@ -266,11 +294,13 @@ export function buildShotListCsv(project: Project): string {
 /**
  * Files in the production export pack, in archive order:
  * - prompts/NN-scene.txt: one numbered prompt file per scene
+ * - frames/NN-scene.<ext>: saved key frame for each scene that has one
+ * - clips/NN-scene.<ext>: saved video clip for each scene that has one
  * - shot-list.csv: one row per scene
  * - captions/NN-scene.srt: captions for each narrated scene
  * - captions/full.srt: all captions on one timeline, when there is narration
  */
-export function buildExportPackFiles(project: Project): ExportPackFile[] {
+export function buildExportPackFiles(project: Project, media: ExportPackMedia = {}): ExportPackFile[] {
   const bp = project.blueprint;
   if (!bp) return [];
   const starts = sceneStartTimes(bp.scenes);
@@ -280,6 +310,16 @@ export function buildExportPackFiles(project: Project): ExportPackFile[] {
       name: `prompts/${sceneFileBase(index, scene.title)}.txt`,
       data: promptFileText(scene, index + 1, starts[index]),
     });
+  });
+  bp.scenes.forEach((scene, index) => {
+    const frame = media.frames?.[scene.id];
+    if (!frame) return;
+    files.push({ name: mediaFilePath("frame", index, scene.title, frame.mimeType), data: frame.bytes });
+  });
+  bp.scenes.forEach((scene, index) => {
+    const clip = media.clips?.[scene.id];
+    if (!clip) return;
+    files.push({ name: mediaFilePath("clip", index, scene.title, clip.mimeType), data: clip.bytes });
   });
   files.push({ name: "shot-list.csv", data: buildShotListCsv(project) });
   const captions = buildCaptions(project);
@@ -291,7 +331,32 @@ export function buildExportPackFiles(project: Project): ExportPackFile[] {
   return files;
 }
 
-/** Production export pack as a ZIP archive, built in the browser from the current project. */
-export function buildExportPackZip(project: Project, date: Date = new Date()): Uint8Array<ArrayBuffer> {
-  return createZip(buildExportPackFiles(project), date);
+/** Production export pack as a ZIP archive, built in the browser from the current project and its saved media. */
+export function buildExportPackZip(
+  project: Project,
+  media: ExportPackMedia = {},
+  date: Date = new Date(),
+): Uint8Array<ArrayBuffer> {
+  return createZip(buildExportPackFiles(project, media), date);
+}
+
+/** One ZIP with all saved key frames or all saved clips for the project, in scene order. */
+export function buildMediaZip(
+  project: Project,
+  kind: "frames" | "clips",
+  media: ExportPackMedia = {},
+  date: Date = new Date(),
+): Uint8Array<ArrayBuffer> {
+  const bp = project.blueprint;
+  const files: ExportPackFile[] = [];
+  if (bp) {
+    const mediaKind = kind === "frames" ? "frame" : "clip";
+    const saved = (kind === "frames" ? media.frames : media.clips) ?? {};
+    bp.scenes.forEach((scene, index) => {
+      const file = saved[scene.id];
+      if (!file) return;
+      files.push({ name: mediaFilePath(mediaKind, index, scene.title, file.mimeType), data: file.bytes });
+    });
+  }
+  return createZip(files, date);
 }

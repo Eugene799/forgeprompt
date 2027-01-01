@@ -6,6 +6,7 @@ import Sidebar from "@/components/Sidebar";
 import type { Blueprint, Project, ProjectSettings, ProjectVersionSummary } from "@/lib/types";
 import { buildImagePrompt, buildVideoPrompt } from "@/lib/prompting";
 import { syncStyleLock, withContinuityImagePrompt, withContinuityVideoPrompt } from "@/lib/continuity";
+import { isUsageLimitError, describeProjectUsage } from "@/lib/plans";
 import { contentType, formatOption, optionLabel, IMAGE_MODELS, VIDEO_MODELS } from "@/lib/options";
 import { settingsFrom } from "@/lib/project-input";
 import { formatDuration } from "@/lib/format";
@@ -20,6 +21,7 @@ import ExportPanel from "./ExportPanel";
 import ContinuityPanel from "./ContinuityPanel";
 import { useStoryboardFrames } from "./useStoryboardFrames";
 import { useStoryboardClips } from "./useStoryboardClips";
+import { notifyUsageChanged, useProjectUsage, useUsageSummary } from "@/lib/usage-client";
 
 type TabKey = "script" | "image" | "video" | "storyboard" | "continuity" | "narration" | "history" | "export";
 
@@ -52,6 +54,8 @@ export default function ProjectWorkspace({
   const [versions, setVersions] = useState<ProjectVersionSummary[] | null>(null);
   const [versionsError, setVersionsError] = useState("");
   const [canUndo, setCanUndo] = useState(false);
+  const { usage } = useUsageSummary();
+  const projectUsage = useProjectUsage(project.id);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveInFlight = useRef<Promise<void> | null>(null);
   const saveSeq = useRef(0);
@@ -61,18 +65,42 @@ export default function ProjectWorkspace({
     latestProject.current = project;
   });
 
-  const { frames, framesError, frameProvider, frameProgress, refreshFrames, generateFrame, generateMissingFrames } =
-    useStoryboardFrames({
-      projectId: project.id,
-      blueprint: project.blueprint,
-      busy,
-      flushPendingSaves,
-      setBusy,
-      setGenError,
-      setNotice,
-    });
+  const {
+    frames,
+    framesError,
+    frameProvider,
+    frameProgress,
+    frameResult,
+    refreshFrames,
+    generateFrame,
+    generateMissingFrames,
+    generateAllFrames,
+    retryFailedFrames,
+    dismissFrameResult,
+    stopFrames,
+  } = useStoryboardFrames({
+    projectId: project.id,
+    blueprint: project.blueprint,
+    busy,
+    flushPendingSaves,
+    setBusy,
+    setGenError,
+    setNotice,
+  });
 
-  const { clips, clipsError, clipProvider, refreshClips, generateClip } = useStoryboardClips({
+  const {
+    clips,
+    clipsError,
+    clipProvider,
+    clipProgress,
+    clipResult,
+    refreshClips,
+    generateClip,
+    generateAllClips,
+    retryFailedClips,
+    dismissClipResult,
+    stopClips,
+  } = useStoryboardClips({
     projectId: project.id,
     blueprint: project.blueprint,
     busy,
@@ -255,6 +283,7 @@ export default function ProjectWorkspace({
       return false;
     } finally {
       setBusy(null);
+      notifyUsageChanged();
     }
   }
 
@@ -362,7 +391,9 @@ export default function ProjectWorkspace({
   const ct = contentType(project.contentType);
   const fmt = formatOption(project.contentType, project.format);
   const total = project.blueprint?.scenes.reduce((a, s) => a + s.durationSec, 0) ?? project.durationSec;
-  const panelProps: PanelProps = { project, updateSettings, updateBlueprint, callGenerate, busy };
+  const panelProps: PanelProps = { project, updateSettings, updateBlueprint, callGenerate, busy, usage };
+  // A Generate all run keeps the storyboard clickable so its Stop control works.
+  const bulkRunning = busy?.type === "bulk-frames" || busy?.type === "bulk-clips";
 
   return (
     <div className="flex min-h-screen flex-col md:flex-row">
@@ -393,6 +424,11 @@ export default function ProjectWorkspace({
                 <span className="chip">{project.mood}</span>
                 <span className="chip">{project.language}</span>
               </div>
+              {projectUsage && (
+                <p className="mt-1.5 text-[11px] text-slate-500" title="Units this project used this month">
+                  This project this month: {describeProjectUsage(projectUsage)}
+                </p>
+              )}
             </div>
             <div className="w-full pt-1 text-xs whitespace-nowrap sm:w-auto">
               {saveState === "saving" && <span className="text-slate-400">Saving…</span>}
@@ -462,7 +498,17 @@ export default function ProjectWorkspace({
               role="alert"
               className="sticky top-[4.5rem] z-30 mt-4 flex items-start justify-between gap-3 rounded-lg border border-red-500/50 bg-[#2a1114] px-4 py-3 text-sm text-red-200 shadow-xl shadow-black/40 md:top-3"
             >
-              <span className="leading-relaxed">⚠️ {genError}</span>
+              <span className="leading-relaxed">
+                ⚠️ {genError}
+                {isUsageLimitError(genError) && (
+                  <>
+                    {" "}
+                    <Link href="/account" className="font-semibold underline hover:text-white">
+                      Upgrade in Account
+                    </Link>
+                  </>
+                )}
+              </span>
               <button
                 type="button"
                 onClick={() => setGenError("")}
@@ -479,7 +525,7 @@ export default function ProjectWorkspace({
             </div>
           )}
 
-          <div className="py-6" inert={busy !== null} aria-busy={busy !== null}>
+          <div className="py-6" inert={busy !== null && !bulkRunning} aria-busy={busy !== null}>
             {tab === "script" && <ScriptPanel {...panelProps} />}
             {tab === "image" && <ImagePromptPanel {...panelProps} />}
             {tab === "video" && <VideoPromptPanel {...panelProps} />}
@@ -490,14 +536,25 @@ export default function ProjectWorkspace({
                 framesError={framesError}
                 frameProvider={frameProvider}
                 frameProgress={frameProgress}
+                frameResult={frameResult}
                 refreshFrames={refreshFrames}
                 generateFrame={generateFrame}
                 generateMissingFrames={generateMissingFrames}
+                generateAllFrames={generateAllFrames}
+                retryFailedFrames={retryFailedFrames}
+                dismissFrameResult={dismissFrameResult}
+                stopFrames={stopFrames}
                 clips={clips}
                 clipsError={clipsError}
                 clipProvider={clipProvider}
+                clipProgress={clipProgress}
+                clipResult={clipResult}
                 refreshClips={refreshClips}
                 generateClip={generateClip}
+                generateAllClips={generateAllClips}
+                retryFailedClips={retryFailedClips}
+                dismissClipResult={dismissClipResult}
+                stopClips={stopClips}
               />
             )}
             {tab === "continuity" && <ContinuityPanel {...panelProps} />}
@@ -513,7 +570,7 @@ export default function ProjectWorkspace({
                 undoVersion={undoVersion}
               />
             )}
-            {tab === "export" && <ExportPanel {...panelProps} />}
+            {tab === "export" && <ExportPanel {...panelProps} frames={frames} clips={clips} />}
           </div>
 
           <div className="border-t border-line pt-4 text-[11px] text-slate-600">

@@ -9,10 +9,19 @@ import { uid } from "@/lib/format";
 import type { SceneFrame } from "@/lib/types";
 import { consumeUsage, refundUsage } from "@/lib/usage";
 import { usageLimitMessage } from "@/lib/plans";
+import { withProviderRetry } from "@/lib/provider-retry";
 
 function providerInfo() {
   return { ...imageProviderInfo(), stock: pexelsProviderInfo() };
 }
+
+type FrameResult = { status: number; body: unknown };
+
+// One provider call per user, project, scene, source, and prompt runs at a time.
+// A page refresh during a bulk frame run can ask for the same scene again while
+// the first request is still working. The second request waits for that result
+// instead of spending another key frame.
+const inFlightFrames = new Map<string, Promise<FrameResult>>();
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   const user = await getCurrentUser();
@@ -71,12 +80,34 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     );
   }
 
-  const used = await consumeUsage("frame");
+  const runKey = `${user.id}:${id}:${sceneId}:${source}:${imagePrompt}`;
+  let pending = inFlightFrames.get(runKey);
+  if (!pending) {
+    pending = generateAndSaveFrame(user.id, id, sceneId, source, imagePrompt, project.aspectRatio).catch((err) => {
+      console.error("Frame generation failed", err);
+      return { status: 500, body: { error: "Could not generate the frame. Please try again." } };
+    });
+    inFlightFrames.set(runKey, pending);
+    void pending.finally(() => {
+      if (inFlightFrames.get(runKey) === pending) inFlightFrames.delete(runKey);
+    });
+  }
+  const result = await pending;
+  return NextResponse.json(result.body, { status: result.status });
+}
+
+/** Reserves one key frame, calls the provider with retries, and saves the image. */
+async function generateAndSaveFrame(
+  userId: string,
+  projectId: string,
+  sceneId: string,
+  source: "stock" | "ai",
+  imagePrompt: string,
+  aspectRatio: string,
+): Promise<FrameResult> {
+  const used = await consumeUsage("frame", projectId);
   if (!used.allowed) {
-    return NextResponse.json(
-      { error: usageLimitMessage("frame", used.limit), code: "usage_limit" },
-      { status: 403 },
-    );
+    return { status: 403, body: { error: usageLimitMessage("frame", used.limit), code: "usage_limit" } };
   }
 
   let generated: {
@@ -89,32 +120,32 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   try {
     generated =
       source === "stock"
-        ? await generateStockImage({ query: imagePrompt, aspectRatio: project.aspectRatio })
-        : await generateFrameImage({ prompt: imagePrompt, aspectRatio: project.aspectRatio });
+        ? await withProviderRetry(() => generateStockImage({ query: imagePrompt, aspectRatio }))
+        : await withProviderRetry(() => generateFrameImage({ prompt: imagePrompt, aspectRatio }));
   } catch (err) {
     // No image was made, so the reserved key frame goes back.
-    await refundUsage("frame");
+    await refundUsage("frame", undefined, projectId);
     if (err instanceof StockProviderError) {
       console.warn(`Stock provider (${err.provider}) failed during frame generation: ${err.code}`);
-      return NextResponse.json({ error: err.message, code: err.code }, { status: err.httpStatus });
+      return { status: err.httpStatus, body: { error: err.message, code: err.code } };
     }
     if (err instanceof ImageProviderError) {
       console.warn(`Image provider (${err.provider}) failed during frame generation: ${err.code}`);
-      return NextResponse.json({ error: err.message, code: err.code }, { status: err.httpStatus });
+      return { status: err.httpStatus, body: { error: err.message, code: err.code } };
     }
     console.error("Frame generation failed", err);
-    return NextResponse.json({ error: "Could not generate the frame. Please try again." }, { status: 500 });
+    return { status: 500, body: { error: "Could not generate the frame. Please try again." } };
   }
 
   let frame: SceneFrame;
   try {
-    frame = await saveFrame(user.id, id, {
+    frame = await saveFrame(userId, projectId, {
       id: uid("frm"),
       sceneId,
       bytes: generated.bytes,
       mimeType: generated.mimeType,
       prompt: imagePrompt,
-      aspectRatio: project.aspectRatio,
+      aspectRatio,
       model: generated.model,
       credit: generated.credit ?? "",
     });
@@ -126,17 +157,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         : generated.provider === "pexels"
           ? PEXELS_PROVIDER_NAME
           : IMAGE_PROVIDER_NAME;
-    return NextResponse.json(
-      { error: `${madeBy} made the image, but it could not be saved to your project. Please try again.` },
-      { status: 500 },
-    );
+    return {
+      status: 500,
+      body: { error: `${madeBy} made the image, but it could not be saved to your project. Please try again.` },
+    };
   }
 
   let frames: SceneFrame[] = [frame];
   try {
-    frames = await listFrames(user.id, id);
+    frames = await listFrames(userId, projectId);
   } catch (err) {
     console.warn("Frame list after save failed", err);
   }
-  return NextResponse.json({ frame, frames, imageProvider: providerInfo() });
+  return { status: 200, body: { frame, frames, imageProvider: providerInfo() } };
 }
