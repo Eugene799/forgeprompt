@@ -83,3 +83,120 @@ export function clearFrameRun(projectId: string): void {
     // Ignore storage errors.
   }
 }
+
+const LOCK_PREFIX = "promptforge:frame-run-lock:";
+/** How long a fallback lock claim lasts when Web Locks are not available. */
+const FRAME_RUN_LEASE_MS = 30_000;
+
+interface LockClaim {
+  token: string;
+  expiresAt: number;
+}
+
+function lockName(projectId: string): string {
+  return `${LOCK_PREFIX}${projectId}`;
+}
+
+function parseLockClaim(raw: string | null, nowMs: number): LockClaim | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as unknown;
+    if (!value || typeof value !== "object") return null;
+    const data = value as Record<string, unknown>;
+    if (typeof data.token !== "string" || typeof data.expiresAt !== "number") return null;
+    if (!Number.isFinite(data.expiresAt) || data.expiresAt <= nowMs) return null;
+    return { token: data.token, expiresAt: data.expiresAt };
+  } catch {
+    return null;
+  }
+}
+
+function readLockClaim(projectId: string, nowMs: number): LockClaim | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return parseLockClaim(window.localStorage.getItem(lockName(projectId)), nowMs);
+  } catch {
+    return null;
+  }
+}
+
+function lockToken(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+function writeLockClaim(projectId: string, token: string): void {
+  window.localStorage.setItem(lockName(projectId), JSON.stringify({ token, expiresAt: Date.now() + FRAME_RUN_LEASE_MS }));
+}
+
+async function withLeaseLock(projectId: string, task: () => Promise<void>): Promise<boolean> {
+  const token = lockToken();
+  if (readLockClaim(projectId, Date.now())) return false;
+  try {
+    writeLockClaim(projectId, token);
+  } catch {
+    // Without browser storage there is no cross-tab guard, but the run still starts.
+    await task();
+    return true;
+  }
+  // Another tab may have written its claim at the same moment. The last write wins.
+  if (readLockClaim(projectId, Date.now())?.token !== token) return false;
+  const renew = setInterval(() => {
+    if (readLockClaim(projectId, Date.now())?.token !== token) return;
+    try {
+      writeLockClaim(projectId, token);
+    } catch {
+      // Ignore storage errors.
+    }
+  }, Math.floor(FRAME_RUN_LEASE_MS / 3));
+  try {
+    await task();
+  } finally {
+    clearInterval(renew);
+    if (readLockClaim(projectId, Date.now())?.token === token) {
+      try {
+        window.localStorage.removeItem(lockName(projectId));
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Runs a bulk key frame task only when no other tab holds the lock for this
+ * project. Returns false without running the task when another tab is busy.
+ * The browser releases a Web Lock when the tab closes or reloads.
+ */
+export async function withFrameRunLock(projectId: string, task: () => Promise<void>): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    let ran = false;
+    try {
+      await navigator.locks.request(lockName(projectId), { ifAvailable: true }, async (lock) => {
+        if (!lock) return;
+        ran = true;
+        await task();
+      });
+      return ran;
+    } catch (error) {
+      // The task already ran and failed. Raise its error.
+      if (ran) throw error;
+      // The lock manager failed before the task started. Try the lease lock instead.
+    }
+  }
+  return withLeaseLock(projectId, task);
+}
+
+/** Tells whether another tab is running a bulk key frame run for this project. */
+export async function isFrameRunLocked(projectId: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.locks) {
+    try {
+      const state = await navigator.locks.query();
+      const locks = [...(state.held ?? []), ...(state.pending ?? [])];
+      return locks.some((lock) => lock.name === lockName(projectId));
+    } catch {
+      return false;
+    }
+  }
+  return readLockClaim(projectId, Date.now()) !== null;
+}

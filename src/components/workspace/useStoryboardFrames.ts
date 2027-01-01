@@ -5,7 +5,14 @@ import type { Blueprint, SceneFrame } from "@/lib/types";
 import { notifyUsageChanged } from "@/lib/usage-client";
 import { bulkFailureFor } from "@/lib/bulk-plan";
 import { clearBulkRun, loadBulkRun, saveBulkRun } from "@/lib/bulk-failure-store";
-import { clearFrameRun, loadFrameRun, resumeFrameRunPlan, saveFrameRun } from "@/lib/frame-run-store";
+import {
+  clearFrameRun,
+  isFrameRunLocked,
+  loadFrameRun,
+  resumeFrameRunPlan,
+  saveFrameRun,
+  withFrameRunLock,
+} from "@/lib/frame-run-store";
 
 type FrameRunMode = "missing" | "all" | "retry" | "resume";
 import type { BulkFailure, BulkProgress, BulkResult, BusyState, FrameProviderInfo, MediaSource } from "./types";
@@ -56,6 +63,7 @@ export function useStoryboardFrames({
   const stopRequested = useRef(false);
   const alive = useRef(true);
   const resumeStarted = useRef(false);
+  const runStarting = useRef(false);
 
   useEffect(() => {
     alive.current = true;
@@ -127,7 +135,14 @@ export function useStoryboardFrames({
    * in flight when the page reloaded may already be saved, so it is skipped.
    */
   async function resumeStoredRun(loaded: SceneFrame[] | null): Promise<void> {
-    const stored = resumeFrameRunPlan(loadFrameRun(projectId));
+    const raw = loadFrameRun(projectId);
+    if (!raw) {
+      clearFrameRun(projectId);
+      return;
+    }
+    // Another tab is running this project. Leave its saved run alone.
+    if (await isFrameRunLocked(projectId)) return;
+    const stored = resumeFrameRunPlan(raw);
     if (!stored) {
       clearFrameRun(projectId);
       return;
@@ -225,6 +240,25 @@ export function useStoryboardFrames({
   }
 
   async function runFrames(
+    sceneIds: string[],
+    mode: FrameRunMode,
+    initialFailed: BulkFailure[] = [],
+  ): Promise<void> {
+    if (busy !== null || runStarting.current) return;
+    runStarting.current = true;
+    try {
+      const ran = await withFrameRunLock(projectId, async () => {
+        await runFramesLocked(sceneIds, mode, initialFailed);
+      });
+      if (!ran) {
+        setGenError("A key frame run is already running for this project in another tab. Wait for it to finish, or stop it there.");
+      }
+    } finally {
+      runStarting.current = false;
+    }
+  }
+
+  async function runFramesLocked(
     sceneIds: string[],
     mode: FrameRunMode,
     initialFailed: BulkFailure[] = [],
